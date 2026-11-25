@@ -2516,7 +2516,16 @@ impl Threadbear {
             .front()
             .and_then(|id| rows.iter().find(|t| &t.id == id))
         {
-            let (_, body) = threadbear_core::inbox::notification_words(t);
+            let body = t
+                .asks
+                .iter()
+                .flatten()
+                .find(|ask| ask.ticked != Some(true))
+                .map(|ask| ask.action.as_str())
+                .filter(|text| !text.is_empty())
+                .unwrap_or(&t.preview);
+            let body = rows::preview_plain(body);
+            let open_id = t.id.clone();
             let id = t.id.clone();
             let buttons = h_flex()
                 .gap(px(10.))
@@ -2537,10 +2546,18 @@ impl Threadbear {
                 );
             card = card
                 .child(
-                    div()
-                        .text_size(px(style::size::SIDEBAR_HEADING))
-                        .text_color(p.fg)
-                        .child(t.title.clone()),
+                    tipped!(
+                        div()
+                            .cursor_pointer()
+                            .text_size(px(style::size::SIDEBAR_HEADING))
+                            .text_color(p.fg),
+                        "backlog-open",
+                        "Open this thread"
+                    )
+                    .child(t.title.clone())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open(open_id.clone(), window, cx)
+                    })),
                 )
                 .child(
                     div()
