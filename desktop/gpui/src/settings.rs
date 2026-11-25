@@ -44,6 +44,9 @@ pub struct Saved {
     /// `InboxSection`'s raw value. None means nothing saved yet (Hibernating
     /// and Archived start folded, as `storedCollapsedSections` makes them).
     pub collapsed_sections: Option<Vec<String>>,
+    /// Inbox threads deferred on this desktop.
+    #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub backlog: std::collections::BTreeSet<String>,
     /// `collapsedScheduleSections`: the Scheduled list's headings folded
     /// away, by `ScheduleSection`'s raw value. None means nothing saved yet
     /// (Done starts folded, as `storedCollapsedScheduleSections` makes it).

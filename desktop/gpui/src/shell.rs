@@ -1195,6 +1195,14 @@ impl Threadbear {
         if let Some(t) = self.threads.get(id) {
             let section = if t.is_archived() {
                 Some("archived")
+            } else if self.settings.saved.backlog.contains(id)
+                && threadbear_core::inbox::section_of(
+                    t,
+                    crate::now_ms(),
+                    &threadbear_core::inbox::wakes(&self.scheduled.list),
+                ) == "inbox"
+            {
+                Some("backlog")
             } else if t.is_starred() {
                 None
             } else if t.snoozed(crate::now_ms()) && t.waiting_on_work() {

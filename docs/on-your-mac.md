@@ -54,7 +54,7 @@ File references are where to look.
   `~/Applications/Threadbear Runner.app`, both built and signed on your Mac.
   A Mac set up before 18 Nov 2026 has the old Swift app instead,
   `~/Applications/Threadbear.app`, until you press its Start using the new
-  app (or run `desktop/scripts/install-app.sh`). The new app keeps its window and panel layout in `desktop-settings.json` and
+  app (or run `desktop/scripts/install-app.sh`). The new app keeps its window and panel layout and the IDs of threads in Backlog in `desktop-settings.json` and
   `gpui-prefs.json` in the data folder (with the local pages you chose
   Run them for, a digest of each), what a click on a link in a reply
   does (its menu's Default) and the kinds of file you said always open in their app in `desktop-links.json` there, the side pane's

@@ -106,3 +106,18 @@ Feature: Acting on a thread from its sidebar row
     When I ask to wake the thread "Morning brief" "next time I talk about woodworking"
     Then the "Hibernating" section lists "Morning brief"
     And the row "Morning brief" says "woodworking" on the right
+
+  @sidebar.row.menu @backlog @swift-pending
+  Scenario: Defer a thread and review its place
+    When I right-click the row "Morning brief" and leave its menu open
+    And I choose "Move to Backlog" in the menu
+    Then the "Inbox" section doesn't list "Morning brief"
+    And the "Backlog" section lists "Morning brief"
+    When the app is quit and opened again
+    Then the "Backlog" section lists "Morning brief"
+    When I press the row button "Review backlog"
+    And I press the row button "Keep in Backlog"
+    Then the "Backlog" section lists "Morning brief"
+    When I press the row button "Review backlog"
+    And I press the row button "Move to Inbox"
+    Then the "Inbox" section lists "Morning brief"

@@ -394,6 +394,7 @@ impl MenuRow {
 #[derive(Clone, Debug)]
 pub(crate) enum MenuAction {
     Star(bool),
+    Backlog(bool),
     Archive,
     /// Archive with his answer from the done card's menu, whether he needed
     /// to see the thread (`threads.update`'s `verdict`; inboxGuess).
@@ -475,6 +476,7 @@ pub(crate) struct SidebarState {
     pub(crate) folding: HashMap<&'static str, Fold>,
     /// Each section's rows' height when last drawn, for a fold to run to or from.
     heights: HashMap<&'static str, std::rc::Rc<std::cell::Cell<f32>>>,
+    pub(crate) review_queue: std::collections::VecDeque<String>,
     fold_serial: u64,
     /// A fold was under way when the list was last drawn, and the sections
     /// folded then (row_motion.rs).
@@ -559,6 +561,7 @@ impl SidebarState {
             projects: Vec::new(),
             folding: HashMap::new(),
             heights: HashMap::new(),
+            review_queue: Default::default(),
             fold_serial: 0,
             was_folding: false,
             was_folded: HashSet::new(),
@@ -1396,6 +1399,7 @@ impl Threadbear {
         cx: &mut Context<Self>,
     ) {
         match action {
+            MenuAction::Backlog(on) => self.set_backlog(&id, on, cx),
             MenuAction::Star(on) => self.star_row(&id, on, cx),
             MenuAction::Archive => self.archive_row_sliding(id, window, cx),
             MenuAction::ArchiveAs(verdict) => self.archive_row_as(id, Some(verdict), window, cx),
@@ -1487,6 +1491,23 @@ impl Threadbear {
             },
             MenuRow::submenu("Hibernate", "moon.zzz", self.snooze_menu_rows()),
         ];
+        if threadbear_core::inbox::section_of(
+            t,
+            now_ms(),
+            &threadbear_core::inbox::wakes(&self.scheduled.list),
+        ) == "inbox"
+        {
+            let deferred = self.settings.saved.backlog.contains(&t.id);
+            rows.push(MenuRow::item(
+                if deferred {
+                    "Move to Inbox"
+                } else {
+                    "Move to Backlog"
+                },
+                "tray",
+                MenuAction::Backlog(!deferred),
+            ));
+        }
         if t.snoozed_until.is_some() {
             rows.push(MenuRow::item("Wake", "sun.max", MenuAction::Wake));
         }
@@ -2021,7 +2042,9 @@ impl Threadbear {
         let mut p = palette(cx);
         p.selected = style::sidebar_selection(cx, self.milestone.active);
         let now = now_ms();
+        use threadbear_core::chrono::{Datelike as _, Weekday};
         let clock: Clock = rows::local_now();
+        let monday = clock.weekday() == Weekday::Mon;
         let query = self.search.read(cx).value().trim().to_lowercase();
         let searching = !query.is_empty();
         let mut sections = self.shown_sections(cx, now);
@@ -2099,6 +2122,11 @@ impl Threadbear {
                     .into_any_element();
                 list = list.child(motion.row(&heading_key, heading));
                 drawn.push(heading_key);
+                if !searching && section.key == if monday { "inbox" } else { "backlog" } {
+                    if let Some(backlog) = sections.iter().find(|s| s.key == "backlog") {
+                        list = list.child(self.backlog_review(&backlog.rows, monday, &p, cx));
+                    }
+                }
                 // A fold under way draws the rows while they ease shut, and
                 // from the moment they start to open.
                 let fold = (!searching)
@@ -2459,6 +2487,98 @@ impl Threadbear {
         cx.notify();
     }
 
+    fn backlog_review(
+        &mut self,
+        rows: &[std::sync::Arc<ThreadSummary>],
+        monday: bool,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let control = || {
+            div()
+                .cursor_pointer()
+                .text_size(px(style::size::SIDEBAR_META))
+                .text_color(p.accent)
+                .py(px(3.))
+        };
+        while self
+            .sidebar
+            .review_queue
+            .front()
+            .is_some_and(|id| !rows.iter().any(|t| &t.id == id))
+        {
+            self.sidebar.review_queue.pop_front();
+        }
+        let mut card = v_flex().pl(px(LEADING)).pr(px(6.)).gap(px(3.));
+        if let Some(t) = self
+            .sidebar
+            .review_queue
+            .front()
+            .and_then(|id| rows.iter().find(|t| &t.id == id))
+        {
+            let (_, body) = threadbear_core::inbox::notification_words(t);
+            let id = t.id.clone();
+            let buttons = h_flex()
+                .gap(px(10.))
+                .child(
+                    tipped!(control(), "backlog-promote", "Move to Inbox")
+                        .child("Move to Inbox")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_backlog(&id, false, cx);
+                        })),
+                )
+                .child(
+                    tipped!(control(), "backlog-keep", "Keep in Backlog")
+                        .child("Keep in Backlog")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.sidebar.review_queue.pop_front();
+                            cx.notify();
+                        })),
+                );
+            card = card
+                .child(
+                    div()
+                        .text_size(px(style::size::SIDEBAR_HEADING))
+                        .text_color(p.fg)
+                        .child(t.title.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(px(style::size::SIDEBAR_PREVIEW))
+                        .text_color(p.secondary)
+                        .child(body),
+                )
+                .child(buttons)
+                .child(
+                    tipped!(control(), "backlog-exit", "End review")
+                        .child("End review")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.sidebar.review_queue.clear();
+                            cx.notify();
+                        })),
+                );
+        } else {
+            let label = if monday {
+                "Monday backlog review"
+            } else {
+                "Review backlog"
+            };
+            card = card.child(
+                tipped!(control(), "backlog-review", "Review backlog")
+                    .child(label)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let sections = this.shown_sections(cx, now_ms());
+                        if let Some(section) = sections.iter().find(|s| s.key == "backlog") {
+                            this.sidebar.review_queue =
+                                section.rows.iter().map(|t| t.id.clone()).collect();
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+        card.into_any_element()
+    }
+
     /// An inbox heading: its symbol, folding the section, and the Inbox's
     /// sort button at its end.
     #[expect(
@@ -2479,6 +2599,7 @@ impl Threadbear {
             "starred" => "star",
             "inbox" => "tray",
             "running" => "bolt",
+            "backlog" => "tray",
             "hibernating" => "moon.zzz",
             _ => "archivebox",
         };
@@ -4428,7 +4549,7 @@ pub(crate) fn automation(
             // An inbox heading, as clicking it does. The Rust app's section keys
             // are the Swift enum's raw values.
             let section = cmd["section"].as_str().unwrap_or("");
-            let key: &'static str = ["starred", "inbox", "running", "hibernating", "archived"].into_iter().find(|k| *k == section).ok_or_else(|| format!("section must be one of starred, inbox, running, hibernating, archived, not {section:?}"))?;
+            let key: &'static str = ["starred", "inbox", "running", "backlog", "hibernating", "archived"].into_iter().find(|k| *k == section).ok_or_else(|| format!("section must be one of starred, inbox, running, backlog, hibernating, archived, not {section:?}"))?;
             app.update(cx, |t, cx| {
                 if name == "expand" {
                     t.folded.remove(key);

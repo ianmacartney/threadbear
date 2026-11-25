@@ -531,11 +531,18 @@ impl Threadbear {
         );
         let folded: HashSet<&'static str> = match &settings.saved.collapsed_sections {
             // The section keys are the Swift enum's raw values.
-            Some(saved) => ["starred", "inbox", "running", "hibernating", "archived"]
-                .into_iter()
-                .filter(|k| saved.iter().any(|s| s == k))
-                .collect(),
-            None => HashSet::from(["hibernating", "archived"]),
+            Some(saved) => [
+                "starred",
+                "inbox",
+                "running",
+                "backlog",
+                "hibernating",
+                "archived",
+            ]
+            .into_iter()
+            .filter(|k| saved.iter().any(|s| s == k))
+            .collect(),
+            None => HashSet::from(["backlog", "hibernating", "archived"]),
         };
         let mut this = Threadbear {
             milestone: crate::milestones::Milestones::new(window.is_window_active()),
@@ -1312,7 +1319,10 @@ impl Threadbear {
     /// The Dock badge: the threads waiting on Mike (`refreshDockBadge`).
     pub(crate) fn refresh_dock_badge(&mut self) {
         let label = threadbear_core::inbox::dock_badge(threadbear_core::inbox::needs_you_count(
-            self.threads.values().map(|t| &**t),
+            self.threads
+                .values()
+                .filter(|t| !self.settings.saved.backlog.contains(&t.id) || t.is_starred())
+                .map(|t| &**t),
             now_ms(),
         ));
         if label != self.dock_badge {
@@ -2294,7 +2304,34 @@ impl Threadbear {
         out
     }
 
-    /// The sections with the search applied, as they're drawn.
+    pub(crate) fn set_backlog(&mut self, id: &str, deferred: bool, cx: &mut Context<Self>) {
+        let ids = &mut self.settings.saved.backlog;
+        let changed = if deferred {
+            ids.insert(id.to_owned())
+        } else {
+            ids.remove(id)
+        };
+        if !changed {
+            return;
+        }
+        if let Err(error) = self.settings.save_checked() {
+            if deferred {
+                self.settings.saved.backlog.remove(id);
+            } else {
+                self.settings.saved.backlog.insert(id.to_owned());
+            }
+            self.show_error(error, cx);
+            return;
+        }
+        if !deferred {
+            self.sidebar.review_queue.retain(|queued| queued != id);
+        }
+        self.sections_cache.get_mut().take();
+        self.inbox_count_cache.set(None);
+        self.refresh_dock_badge();
+        cx.notify();
+    }
+
     /// The sidebar's sections as they stand. Worked out again only when the
     /// threads, the search, the order or the schedules changed, or a snooze
     /// ran out since: the list, its badge and the arrow keys each ask for it,
@@ -2343,14 +2380,46 @@ impl Threadbear {
                 .filter(|t| !sending.iter().any(|s| s.id == t.id))
                 .chain(sending.iter())
         };
+        let deferred = |t: &ThreadSummary| {
+            self.settings.saved.backlog.contains(&t.id)
+                && inbox::section_of(t, now, &wakes) == "inbox"
+        };
+        let active = || all().filter(|t| !deferred(t));
         // Groups sort by their members as the sections do, guesses included.
-        let nesting =
-            nested.then(|| Rc::new(threadbear_core::nested::Nesting::build(all(), now, &wakes)));
-        let shown = all().filter(|t| query.is_empty() || inbox::matches(t, &query));
-        let sections = Rc::new(match &nesting {
+        let nesting = nested.then(|| {
+            Rc::new(threadbear_core::nested::Nesting::build(
+                active(),
+                now,
+                &wakes,
+            ))
+        });
+        let shown = active().filter(|t| query.is_empty() || inbox::matches(t, &query));
+        let mut sections = match &nesting {
             Some(n) => inbox::sections_nested(shown, now, self.sidebar.order, &wakes, n),
             None => inbox::sections_ordered(shown, now, self.sidebar.order, &wakes),
-        });
+        };
+        if !self.settings.saved.backlog.is_empty() {
+            let mut rows: Vec<_> = all()
+                .filter(|t| deferred(t) && (query.is_empty() || inbox::matches(t, &query)))
+                .cloned()
+                .collect();
+            if !rows.is_empty() {
+                rows.sort_by_cached_key(|t| (t.activity_ms(), t.id.clone()));
+                let at = sections
+                    .iter()
+                    .position(|s| matches!(s.key, "hibernating" | "archived"))
+                    .unwrap_or(sections.len());
+                sections.insert(
+                    at,
+                    inbox::Section {
+                        key: "backlog",
+                        title: "Backlog",
+                        rows,
+                    },
+                );
+            }
+        }
+        let sections = Rc::new(sections);
         // Until the next snooze runs out, when a thread moves out of
         // Hibernating; nothing else in the sorting goes by the clock.
         let until = self

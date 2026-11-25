@@ -29,7 +29,7 @@ back to it days later and carry on.
 
 ### The list
 
-The threads view has four sections. Inbox holds the threads for you, with
+Inbox holds the threads for you, with
 the ones that need you at the top. The number on the Threads icon in the
 left-hand rail is how many are in it. The arrows at the end of its heading
 sort it newest first or oldest first instead, which is handy for working
@@ -70,6 +70,11 @@ has the threads that have booked a message to themselves for later (an
 agent saying "I'll check again in 20 minutes") and have nothing for you
 until then. Each row says when it wakes, soonest first. When the time comes
 one of these runs again, and lands in the inbox when it's done.
+
+Right-click an Inbox thread and choose **Move to Backlog** to save it for later
+on this desktop. **Review backlog** beneath the Backlog heading shows the oldest
+thread first, with its pending question or latest preview. Choose **Move to Inbox**
+or **Keep in Backlog** to advance. On Mondays, **Monday backlog review** appears beneath the Inbox heading. You can end a review at any point.
 
 Your runner decides which of these a thread is in, so the Mac, the iPhone,
 Android and the website all sort it the same way, and so does another Mac
