@@ -2654,7 +2654,7 @@ impl Threadbear {
         };
         let trailing = (key == "inbox" && !drag_active)
             .then(|| self.render_sort_button(p, cx).into_any_element());
-        let drag = draggable.then_some((key, title, symbol, count));
+        let drag = (draggable && key != "backlog").then_some((key, title, symbol, count));
         self.section_heading_inner(
             key,
             title,
