@@ -2484,13 +2484,17 @@ impl Threadbear {
             &[]
         };
         let mut sections = threadbear_core::coordinators::sections(sections, coordinators);
-        let backlog = sections.iter().position(|s| s.key == "backlog").map(|i| sections.remove(i));
-        let mut sections = threadbear_core::section_drag::reorder_sections(
-            sections,
-            &self.sidebar.section_order,
-        );
+        let backlog = sections
+            .iter()
+            .position(|s| s.key == "backlog")
+            .map(|i| sections.remove(i));
+        let mut sections =
+            threadbear_core::section_drag::reorder_sections(sections, &self.sidebar.section_order);
         if let Some(backlog) = backlog {
-            let at = sections.iter().position(|s| matches!(s.key, "hibernating" | "archived")).unwrap_or(sections.len());
+            let at = sections
+                .iter()
+                .position(|s| matches!(s.key, "hibernating" | "archived"))
+                .unwrap_or(sections.len());
             sections.insert(at, backlog);
         }
         let sections = Rc::new(sections);
