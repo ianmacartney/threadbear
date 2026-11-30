@@ -218,21 +218,16 @@ login's `connectors` entry in `~/.claude.json` (its URL and its
 `runner.json`'s `connectors.headersHelper` can name another). So it's the
 same Notion login the agents use, and the runner keeps no Notion key.
 
-With no gateway, each of those calls goes through a Claude login's own
-claude.ai Notion connector instead (`models/claude-connector.ts`): the
-official CLI in print mode with `--output-format stream-json`, on a login
-from the small-jobs pool, asked to make exactly that one call
-(`mcp__claude_ai_Notion__<tool>`, loaded with ToolSearch). Only ToolSearch and
-that tool may run, and the tools that read, write, run commands or reach the
-web are disallowed. The tool's result is taken straight off the stream once
-its call's input matches what was asked, and the CLI is stopped there, so
-the model never retypes it. Each call goes in `models/usage.ndjson` as
-feature `notion-tasks`, job `connector`. claude.ai's servers don't load
-under `--strict-mcp-config`, and on the 2.1.328 CLI Haiku only makes the
-call with Claude Code's own prompt and tool list, so each call carries
-about 25 to 35 thousand tokens of mostly cached context; so boards read
-this way are read every 30 minutes rather than 5 (and still when the
-project page asks).
+With no gateway, each call goes through a Claude login's claude.ai Notion
+connector instead (`models/claude-connector.ts`): the official CLI in print
+mode (`--output-format stream-json`), on a small-jobs pool login, asked to
+make exactly that call (`mcp__claude_ai_Notion__<tool>`, via ToolSearch).
+Only those two may run. The result is taken off the stream once the call's
+input matches and the CLI is stopped, so the model never retypes it; each
+call is logged in `models/usage.ndjson` (feature `notion-tasks`, job
+`connector`). claude.ai's servers don't load under `--strict-mcp-config` and
+Haiku needs Claude Code's own prompt and tools (CLI 2.1.328), so a call
+carries 25 to 35 thousand mostly cached tokens: read every 30 min (not 5) and on page open.
 
 It finds the database on the page (the one called Tasks, else the first;
 a database or a `collection://` address is used as it is) and one of its
