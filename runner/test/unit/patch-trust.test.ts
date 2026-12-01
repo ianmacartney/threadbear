@@ -17,6 +17,10 @@ import { CodexNormalizer } from '../../src/adapters/codex/normalize.ts';
 import { fileContext } from '../../src/adapters/context.ts';
 import type { AdapterOutput } from '../../src/adapters/types.ts';
 
+// Hooks and checks resolve programs on PATH; a developer's own PATH can name a
+// real account folder (~/.local/bin), which unit tests may not touch.
+if (process.platform !== 'win32') process.env.PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
+
 // A patch file that leaves a mark when it's imported, so a test can tell
 // whether any of its code ran, not just whether its actions came through.
 // Where a test patch says it ran: outside its folder. A file the patch
