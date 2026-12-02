@@ -1806,6 +1806,26 @@ test('a spawned thread reports when finished or failed, and stays quiet on the c
   c.stop();
 });
 
+test('a spawned thread\'s report that runs after a handover leaves the registry to the next runner', async () => {
+  const { c, h, project, home } = setup();
+  const { coordinator } = c.create({ projectId: project.id, accountId: 'claude-3' });
+  await tick();
+  const spawned = h.runner.create({
+    text: 'Check stock',
+    accountId: 'claude-3',
+    projectIds: [project.id],
+    startedBy: { kind: 'thread', label: 'Coordinator', threadId: coordinator.threadId },
+  }).thread;
+  await tick();
+  await c.handover();
+  const file = path.join(home, 'coordinators.json');
+  const before = fs.readFileSync(file, 'utf8');
+  // A report its turn kept for the wake grace, run once that ends: on the
+  // draining runner, after the next one may have loaded the registry.
+  (c as unknown as { spawnedTurnFinished: (t: unknown, turnId: string, outcome: string, needs?: string) => void }).spawnedTurnFinished(h.runner.get(spawned.id), 't-late', 'completed', 'nothing');
+  assert.equal(fs.readFileSync(file, 'utf8'), before, 'the draining runner wrote nothing');
+});
+
 test('a spawned thread waiting on an automatic review holds its coordinator report until the review finishes', async () => {
   const { c, h, claude, project } = setup();
   const { coordinator } = c.create({ projectId: project.id, accountId: 'claude-3' });

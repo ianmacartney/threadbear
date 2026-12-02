@@ -61,6 +61,7 @@ import { siteOf } from './convex-admin.ts';
 import { withNetworkCause } from './network-cause.ts';
 import { credentialUrlProblem } from './secure-url.ts';
 import type { FailedRunner, RemoteFailure, UpdateFailure } from './fix-update.ts';
+import { atomicWriteFileSync } from './fsutil.ts';
 // How soon what the backend left out of a closed thread id goes again.
 const CLOSED_RETRY_MS = 30_000;
 // A `call` for files.list answers with at most this many entries (the backend keeps it a day).
@@ -3259,7 +3260,7 @@ export class ConvexSync {
       const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as { bodies?: unknown };
       if (raw.bodies === undefined) return;
       delete raw.bodies;
-      fs.writeFileSync(file, JSON.stringify(raw));
+      atomicWriteFileSync(file, JSON.stringify(raw));
     } catch {
       // No file, or not one it can read, which is no note either.
     }
@@ -3453,6 +3454,9 @@ export class ConvexSync {
     if (!this.running) throw new Error("The sync isn't running, so the thread's changes can't go up before its save.");
     const end = Date.now() + timeoutMs;
     for (;;) {
+      // Stopped meanwhile (its key refused, a handover): flush() then
+      // returns at once without a run, and waiting for one spun for good.
+      if (!this.running) throw new Error("The sync stopped, so the thread's changes didn't all go up before its save.");
       while (this.flushing) {
         if (Date.now() > end) throw new Error("The sync was still busy, so the thread's changes didn't all go up before its save.");
         await new Promise((r) => setTimeout(r, 20));
@@ -5279,7 +5283,7 @@ export class ConvexSync {
       // Only threads that still exist, so the file doesn't grow for ever.
       const live = new Set(this.allIds());
       const histories = { ...(state.histories ?? {}), [this.deps.config.url ?? '']: [...filled].filter((id) => live.has(id)) };
-      fs.writeFileSync(this.deps.statePath, JSON.stringify({ histories }, null, 2) + '\n');
+      atomicWriteFileSync(this.deps.statePath, JSON.stringify({ histories }, null, 2) + '\n');
     } catch (e) {
       this.deps.log.warn('could not record which histories are up', { error: String(e) });
     }

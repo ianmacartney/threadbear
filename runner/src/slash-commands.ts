@@ -128,7 +128,7 @@ export function planCommand(provider: Provider, cmd: ParsedCommand, skills: Read
   if (name === 'clear' || name === 'new') return { kind: 'clear' };
   if (name === 'status' || name === 'context' || name === 'cost' || name === 'usage') return { kind: 'status' };
   if (skills.has(cmd.name)) return { kind: 'cli' };
-  if (name in ELSEWHERE) {
+  if (Object.hasOwn(ELSEWHERE, name)) {
     const said = ELSEWHERE[name];
     return { kind: 'note', text: `/${name} is part of ${providerName(provider)}'s terminal app and doesn't run in Threadbear.${said ? ` ${said}` : ''}` };
   }

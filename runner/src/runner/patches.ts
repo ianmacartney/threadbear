@@ -20,13 +20,13 @@ import type { PatchInfo } from '../protocol.ts';
 import { plainLine, waitingWhy } from '../patch-changes.ts';
 import { automaticTrust, isBoundAction, isInside, EMPTY_PATCH_SET, PATCH_EXTENSIONS, patchDirs, projectRoots, hookApplies, loadPatchSet, applyLive, hasLive, projectPanels, renderListPanel, renderPanel, toggleListPanel, NoSwitches, runCommand, verifiedActionCommand, PATCH_SH_MAX_BYTES, type CommandOutcome, type LiveRunOptions, type PanelRender, type PatchSet, type PatchThread, type ProjectFolder, projectPatchFiles } from '../patches.ts';
 import { realpath, repoTop } from '../module-scan.ts';
-import { sanitizeExecutionEnv } from '../script-trust.ts';
+import { trustBoundEnv } from '../script-trust.ts';
 import { plainShell } from '../system-tools.ts';
 import { liveCommandEnv } from '../shell-allowlist.ts';
 import { SCAN_SHOWN_MS, codeOfUnhashedPatch, commandShown, shellWords, type CodeScan, type UnsureWhy } from '../unhashed-scan.ts';
 import type { EditsAsk } from '../trust-off-thread.ts';
 export { codeOfUnhashedPatch, commandShown, shellWords, type UnsureWhy };
-import fs from 'node:fs';
+import fs from '../trusted-fs.ts';
 import os from 'node:os';
 import path from 'node:path';
 import type { ThreadState, Turn } from '../runner.ts';
@@ -132,7 +132,9 @@ export const patchesPart = {
     // threadPatchesIdle spinning on it. readPatches marks the entry
     // refreshing before its first await.
     const started = st.rt.patches && !st.rt.patches.refreshing ? st.rt.patches : undefined;
-    const read = this.readPatches(st);
+    // Every caller leaves it to run, so a failure after its loads (an event
+    // append on a full disk) is a warning here, not an unhandled rejection.
+    const read = this.readPatches(st).catch((e: unknown) => this.log.warn('could not finish reading the patches', { threadId: st.rec.id, error: String(e) }));
     if (started?.refreshing) started.read = read;
     this.patchReads.add(read);
     void read.finally(() => this.patchReads.delete(read));
@@ -350,8 +352,9 @@ export const patchesPart = {
   // Trust-bound project patches (opts.sanitizePath) avoid login-shell PATH
   // modification and run with a sanitized PATH (Daybreak 209).
   runPatchCommand(this: Runner, threadId: string, command: string, cwd: string, opts?: LiveRunOptions) {
-    const rawEnv = { ...process.env, ...threadEnv(threadId, this.cfg.home) };
-    const env = opts?.sanitizePath ? sanitizeExecutionEnv(rawEnv, { home: os.homedir(), top: opts.top ?? repoTop(realpath(cwd)) }) : rawEnv;
+    const env = opts?.sanitizePath
+      ? trustBoundEnv((runnerPath) => threadEnv(threadId, this.cfg.home, runnerPath), { home: os.homedir(), top: opts.top ?? repoTop(realpath(cwd)) })
+      : { ...process.env, ...threadEnv(threadId, this.cfg.home) };
     const shell = opts?.sanitizePath ? (this.actionShell ?? plainShell()) : this.actionShell;
     return runCommand(command, { cwd, env: { ...env, ...liveCommandEnv(env) }, shell, timeoutMs: this.actionTimeoutMs, killGroup: true, maxBytes: PATCH_SH_MAX_BYTES });
   },
@@ -838,8 +841,9 @@ export const patchesPart = {
         }
       }
       const cwd = (Object.hasOwn(hook, 'folder') && typeof hook.folder === 'string' ? hook.folder : undefined) ?? st.rec.cwd;
-      const rawEnv = { ...process.env, ...threadEnv(st.rec.id, this.cfg.home) };
-      const env = hook.exec ? sanitizeExecutionEnv(rawEnv, { home: os.homedir(), top: repoTop(realpath(cwd)) }) : rawEnv;
+      const env = hook.exec
+        ? trustBoundEnv((runnerPath) => threadEnv(st.rec.id, this.cfg.home, runnerPath), { home: os.homedir(), top: repoTop(realpath(cwd)) })
+        : { ...process.env, ...threadEnv(st.rec.id, this.cfg.home) };
       const outcome = await runCommand(hook.exec ?? hook.command, {
         cwd,
         env,
@@ -946,12 +950,14 @@ export const patchesPart = {
     running.add(actionId);
     try {
       const actionCwd = (Object.hasOwn(action, 'folder') && typeof action.folder === 'string' ? action.folder : undefined) ?? st.rec.cwd;
-      const rawEnv = { ...process.env, ...threadEnv(threadId, this.cfg.home) };
       // Trusted-by-hash project actions run with a sanitized PATH and without
       // a login shell so `.zprofile` cannot prepend a repository bin directory
-      // after trust analysis (Codex R2 #7).
+      // after trust analysis (Codex R2 #7), from the environment as it was
+      // before any patch ran (Daybreak 221).
       const bound = isBoundAction(action);
-      const env = bound ? sanitizeExecutionEnv(rawEnv, { home: os.homedir(), top: repoTop(realpath(actionCwd)) }) : rawEnv;
+      const env = bound
+        ? trustBoundEnv((runnerPath) => threadEnv(threadId, this.cfg.home, runnerPath), { home: os.homedir(), top: repoTop(realpath(actionCwd)) })
+        : { ...process.env, ...threadEnv(threadId, this.cfg.home) };
       const outcome = await runCommand(verifiedCmd, {
         cwd: actionCwd,
         env,

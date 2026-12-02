@@ -63,6 +63,7 @@ import { actionCommandProblem, automaticCommand, liveCommandProblem, TRUST_ALL, 
 import { repoTop } from './module-scan.ts';
 import { commandSha256 } from './patch-action-binding.ts';
 import { verifiedUrl } from './verified-imports.ts';
+import { sealStartupEnv } from './startup-env.ts';
 import { inBackground } from './background.ts';
 import { CUT_LOOKAHEAD, safeEnd, safeEndOfPartial } from './safe-cut.ts';
 import { groupAlive, killGroup } from './proc.ts';
@@ -529,6 +530,9 @@ async function loadPatchFile(file: string, source: 'home' | 'project', cache: Pa
     if (isolated) loaded = await loadInChild({ id, source, file, mtimeMs, ...(verified ? { verified } : {}) });
     else {
       const url = verified ? verifiedUrl(verified.root, verified.hash, verified.code, verified.edges) : `${pathToFileURL(file).href}?mtime=${mtimeMs}`;
+      // What commands bound to a hash start from is the environment as it
+      // was before any patch's code ran here (startup-env.ts, Daybreak 221).
+      sealStartupEnv();
       const mod = (await import(url)) as { default?: unknown };
       loaded = readPatchModule(id, source, file, mod.default);
     }

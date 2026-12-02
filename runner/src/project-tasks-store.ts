@@ -96,6 +96,9 @@ export type ProjectTaskDeps = {
   projectExists: (projectId: string) => boolean;
 };
 
+// What putProjectTasks answers for each task.
+type PutResult = { id: string; rev?: number; conflict?: ProjectTask };
+
 export class ProjectTaskStore {
   private file: string;
   private items = new Map<string, ProjectTask>();
@@ -103,6 +106,12 @@ export class ProjectTaskStore {
   // began (undefined for a task Convex hasn't seen).
   private pending = new Map<string, number | undefined>();
   private adopted = false;
+  private adopting?: Promise<void>;
+  // Put up already by a first upload that failed part way, kept in
+  // tasks.json until it's done: adopted again, one changed since would come
+  // back as a row Convex had, and its change go. A change to one goes by
+  // flush, from Convex's rev.
+  private uploaded = new Set<string>();
   private unsubscribe?: () => void;
   private timer?: NodeJS.Timeout;
   private flushing?: Promise<void>;
@@ -112,10 +121,11 @@ export class ProjectTaskStore {
   constructor(deps: ProjectTaskDeps) {
     this.deps = deps;
     this.file = path.join(deps.home, 'tasks.json');
-    const saved = readJsonSync<{ tasks?: ProjectTask[]; pending?: [string, number | null][]; adopted?: boolean }>(this.file);
+    const saved = readJsonSync<{ tasks?: ProjectTask[]; pending?: [string, number | null][]; adopted?: boolean; uploaded?: string[] }>(this.file);
     for (const t of saved?.tasks ?? []) if (t && typeof t.id === 'string') this.items.set(t.id, { ...t, threadIds: t.threadIds ?? [] });
     for (const [id, base] of saved?.pending ?? []) if (this.items.has(id)) this.pending.set(id, base ?? undefined);
     this.adopted = saved?.adopted === true;
+    if (!this.adopted) for (const id of saved?.uploaded ?? []) if (typeof id === 'string' && this.items.has(id)) this.uploaded.add(id);
   }
 
   // Follows Convex once it can, and checks again every 30 seconds (sync can
@@ -264,17 +274,58 @@ export class ProjectTaskStore {
 
   // The first time this runner reaches a backend that keeps tasks, what it
   // has in tasks.json goes up, without overwriting anything already there.
-  private async adopt(src: TasksSource): Promise<void> {
-    if (this.adopted) return;
-    const all = [...this.items.values()];
+  private adopt(src: TasksSource): Promise<void> {
+    if (this.adopted) return Promise.resolve();
+    // One at a time: the 30-second tick can come round while one is still
+    // on its way.
+    this.adopting ??= this.adoptNow(src).finally(() => (this.adopting = undefined));
+    return this.adopting;
+  }
+
+  private async adoptNow(src: TasksSource): Promise<void> {
+    const all = [...this.items.values()].filter((t) => !this.uploaded.has(t.id));
     try {
       for (let i = 0; i < all.length; i += MAX_TASKS_PER_CALL) {
         const chunk = all.slice(i, i + MAX_TASKS_PER_CALL);
-        await src.post('mutation', 'sync:putProjectTasks', { key: src.key, runnerId: src.runnerId, adopt: true, tasks: chunk.map((task) => ({ task })) });
+        const res = (await src.post('mutation', 'sync:putProjectTasks', { key: src.key, runnerId: src.runnerId, adopt: true, tasks: chunk.map((task) => ({ task })) })) as PutResult[];
+        // A runner handing over writes nothing more (freeze).
+        if (this.frozen) return;
+        const projects = new Set<string>();
+        for (const r of res ?? []) {
+          const sent = chunk.find((t) => t.id === r.id);
+          if (!sent) continue;
+          this.uploaded.add(r.id);
+          const now = this.items.get(r.id);
+          if (r.conflict) {
+            // One Convex had: adopting never overwrites it, even with a
+            // change made here while this was on its way (that change's
+            // base, a rev of this copy, could match Convex's and overwrite
+            // it), as a flush's conflict takes Convex's copy too.
+            this.pending.delete(r.id);
+            this.items.set(r.id, r.conflict);
+            projects.add(r.conflict.projectId);
+          } else if (now === sent) {
+            // As Convex has it now, at the rev it took it at, so the next
+            // change starts from that rev.
+            this.pending.delete(r.id);
+            if (r.rev !== undefined) {
+              this.items.set(r.id, { ...sent, rev: r.rev });
+              projects.add(sent.projectId);
+            }
+          } else if (now && r.rev !== undefined && this.pending.has(r.id)) {
+            // Changed again meanwhile: that goes next, from the rev Convex
+            // has now, or it would be refused and lost.
+            this.pending.set(r.id, r.rev);
+          }
+        }
+        // Each part as it lands, so a restart before the rest knows what's up.
+        this.save();
+        if (projects.size) this.publish([...projects]);
       }
-      for (const t of all) this.pending.delete(t.id);
       this.adopted = true;
+      this.uploaded.clear();
       this.save();
+      if (this.pending.size) void this.flush();
     } catch (e) {
       this.deps.log.warn('project tasks: first upload failed, trying again later', { error: String(e) });
       throw e;
@@ -311,13 +362,19 @@ export class ProjectTaskStore {
       try {
         const ids = [...this.pending.keys()].slice(0, MAX_TASKS_PER_CALL);
         const sent = ids.map((id) => ({ task: this.items.get(id)!, baseRev: this.pending.get(id) }));
-        const res = (await src.post('mutation', 'sync:putProjectTasks', { key: src.key, runnerId: src.runnerId, tasks: sent.map((s) => (s.baseRev === undefined ? { task: s.task } : s)) })) as { id: string; rev?: number; conflict?: ProjectTask }[];
+        const res = (await src.post('mutation', 'sync:putProjectTasks', { key: src.key, runnerId: src.runnerId, tasks: sent.map((s) => (s.baseRev === undefined ? { task: s.task } : s)) })) as PutResult[];
         const projects = new Set<string>();
         for (const r of res ?? []) {
           const now = this.items.get(r.id);
           const was = sent.find((s) => s.task.id === r.id)?.task;
-          // Changed again while this was on its way: send that next time.
-          if (now !== was) continue;
+          // Changed again while this was on its way: send that next time,
+          // from the rev Convex has now. With the old one it would be
+          // refused as a change made elsewhere and the newer change here
+          // lost to Convex's copy.
+          if (now !== was) {
+            if (!r.conflict && r.rev !== undefined) this.pending.set(r.id, r.rev);
+            continue;
+          }
           this.pending.delete(r.id);
           if (r.conflict) {
             this.deps.log.warn('project tasks: changed elsewhere meanwhile; kept that change', { id: r.id });
@@ -408,7 +465,7 @@ export class ProjectTaskStore {
 
   private save(): void {
     try {
-      atomicWriteFileSync(this.file, JSON.stringify({ adopted: this.adopted, pending: [...this.pending].map(([id, base]) => [id, base ?? null]), tasks: [...this.items.values()] }, null, 2));
+      atomicWriteFileSync(this.file, JSON.stringify({ adopted: this.adopted, pending: [...this.pending].map(([id, base]) => [id, base ?? null]), ...(this.uploaded.size ? { uploaded: [...this.uploaded] } : {}), tasks: [...this.items.values()] }, null, 2));
     } catch (e) {
       this.deps.log.error('tasks.json not saved', { error: String(e) });
     }

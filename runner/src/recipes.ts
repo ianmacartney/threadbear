@@ -133,6 +133,8 @@ type Kept = {
   on: boolean;
   setupThreadId?: string;
   schedules: string[];
+  // Schedules its setup made while it was switched off, still to pause.
+  pauseOwed?: string[];
   addedAt: string;
   // The habit as it was when the user last switched it on, and the runner's
   // signature over both and its id. The name is in it because agents are
@@ -306,6 +308,9 @@ export function readRecipes(builtinDir: string | undefined, folder: string | und
 export class Recipes {
   private deps: RecipesDeps;
   private kept: Record<string, Kept>;
+  // Pauses on their way (adopt): a switch waits for them before it looks
+  // at what's paused, or a late pause would undo its On.
+  private pausing = new Map<string, Promise<unknown>>();
   private seen = '';
   private timer?: ReturnType<typeof setInterval>;
 
@@ -417,8 +422,10 @@ export class Recipes {
       if (!this.kept[id] && instant(f) && on) this.kept[id] = { on, schedules: [], addedAt: new Date(this.deps.now()).toISOString() };
       const k = this.kept[id];
       if (!k) throw new RpcError(ErrorCode.badParams, `${f.name} isn't added yet`);
-      this.adopt(id, k);
+      // The choice first, so a schedule its setup just made is adopted
+      // as this switch wants it (adopt pauses one for a recipe that's off).
       k.on = on;
+      this.adopt(id, k);
       // Switching it on is taking its habit as the file has it now. Off
       // forgets the signed wording: left there, anything that can write
       // recipes.json could switch it back on by changing `on` alone (Codex's
@@ -427,6 +434,7 @@ export class Recipes {
       delete k.habit;
       if (on) Object.assign(k, this.snapshot(f));
       this.save();
+      await Promise.allSettled([...this.pausing.values()]);
       for (const s of this.deps.schedules.list()) {
         if (k.schedules.includes(s.id) && s.paused === on) await this.deps.schedules.update({ scheduleId: s.id, paused: !on });
       }
@@ -464,7 +472,8 @@ export class Recipes {
     const f = this.file(id);
     const k = this.kept[id];
     if (k) {
-      this.adopt(id, k);
+      this.adopt(id, k, { pause: false });
+      await Promise.allSettled([...this.pausing.values()]);
       for (const s of this.deps.schedules.list()) if (k.schedules.includes(s.id)) await this.deps.schedules.delete(s.id);
     }
     if (f.experiment) this.deps.setExperiment(f.experiment, false);
@@ -505,14 +514,45 @@ export class Recipes {
   }
 
   // Schedules its setup thread made become its own; ones deleted elsewhere
-  // drop off.
-  private adopt(id: string, k: Kept): void {
+  // drop off. One switched off while it was setting up stays off: what its
+  // setup makes is paused as it comes, or the card would say Off while it
+  // ran.
+  private adopt(id: string, k: Kept, opts: { pause?: boolean } = {}): void {
     const all = this.deps.schedules.list();
     const ids = new Set(all.map((s) => s.id));
     const mine = k.schedules.filter((s) => ids.has(s));
-    for (const s of all) if (k.setupThreadId && s.createdBy === k.setupThreadId && !mine.includes(s.id)) mine.push(s.id);
-    if (mine.join() !== k.schedules.join()) {
+    const owedBefore = k.pauseOwed ?? [];
+    let owed = [...owedBefore];
+    for (const s of all) {
+      if (!k.setupThreadId || s.createdBy !== k.setupThreadId || mine.includes(s.id)) continue;
+      mine.push(s.id);
+      if (!k.on && !s.paused) owed.push(s.id);
+    }
+    // Paused until it holds, and kept in recipes.json so a restart still
+    // owes it: one that failed is asked again at the next look. None is owed
+    // once the recipe is on again, or for one paused or gone.
+    owed = owed.filter((sid) => !k.on && mine.includes(sid) && all.some((s) => s.id === sid && !s.paused));
+    for (const sid of opts.pause === false ? [] : owed) {
+      if (this.pausing.has(sid)) continue;
+      const pause = this.deps.schedules
+        .update({ scheduleId: sid, paused: true })
+        // Paid at once: left owed until the next look, a resume by hand
+        // meanwhile would be paused again.
+        .then(() => {
+          const now = this.kept[id];
+          if (!now?.pauseOwed?.includes(sid)) return;
+          now.pauseOwed = now.pauseOwed.filter((x) => x !== sid);
+          if (!now.pauseOwed.length) delete now.pauseOwed;
+          this.save();
+        })
+        .catch((e: unknown) => this.deps.log?.('recipes: could not pause a schedule its setup made', { error: (e as Error).message }))
+        .finally(() => this.pausing.delete(sid));
+      this.pausing.set(sid, pause);
+    }
+    if (mine.join() !== k.schedules.join() || owed.join() !== owedBefore.join()) {
       k.schedules = mine;
+      if (owed.length) k.pauseOwed = owed;
+      else delete k.pauseOwed;
       this.kept[id] = k;
       this.save();
     }

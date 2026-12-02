@@ -378,7 +378,10 @@ rest, and `tb <command> --help` explains one.
   `desk "open 'x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_FilesAndFolders'"`,
   click Desk Runner.app's row open with a CGEvent click run through `desk`
   (it has Accessibility) and see Removable Volumes is on. On 19 Nov it was on
-  already, and opening the row was enough. Close System Settings after.
+  already, and opening the row was enough. Close System Settings after. For `@real-screen` test gotchas on Tinker Desk (locked screen via
+  `CGSSessionScreenIsLocked`, stuck Command key `0x100000`, stale BetterDisplay
+  overlays, and synthetic `NSEvent`s vs real HID wheel events), see
+  `features/README.md`, "Real screen".
 - Builds on Mike's Mac go one at a time: `scripts/one-build.sh <command>`
   holds a lock for the machine while it runs (three threads' app and iPhone
   builds at once, 9 Nov). The build scripts (build-app.sh, dev-app.sh,

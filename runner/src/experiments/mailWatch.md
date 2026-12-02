@@ -15,8 +15,8 @@ It needs `mailWatch` in runner.json: `command` (prints a JSON list of emails, ea
 
 ## Lives in
 
-`runner/src/mail-watch.ts` (the looks, the sorting, the pile and its list), `runner/src/runner/mail.ts` (which threads, waking one, keeping an email for one), the `takeHeldMail` call in `deliver` in `runner/src/runner.ts`, `heldMail` in `runner/src/store.ts`, `mailWatch` in `RunnerJson` (`runner/src/config.ts`) and its construction in `runner/src/main.ts`. It keeps `runner/mail-watch.json` in the data dir.
+`runner/src/mail-watch.ts` (the looks, the sorting, the pile and its list), `runner/src/runner/mail.ts` (which threads, waking one, keeping an email for one), the `heldMailFor` calls in `deliver` and `onExited` in `runner/src/runner.ts`, `heldMail` in `runner/src/store.ts`, `mailWatch` in `RunnerJson` (`runner/src/config.ts`) and its construction in `runner/src/main.ts`. It keeps `runner/mail-watch.json` in the data dir.
 
 ## Taking it out
 
-Delete `mail-watch.ts`, `runner/mail.ts` and their test, `mailPart` and `MailPart` in `runner.ts` with the `takeHeldMail` lines in `deliver`, `heldMail` and `HeldMail` in `store.ts` (and its entry in `OBJECT_LISTS`), `mailWatch` in `config.ts`, and the `MailWatch` block and its `stop` in `main.ts`.
+Delete `mail-watch.ts`, `runner/mail.ts` and their test, `mailPart` and `MailPart` in `runner.ts` with the `heldMailFor` lines in `deliver` and `onExited` and `mail` on the turn, `heldMail` and `HeldMail` in `store.ts` (and its entry in `OBJECT_LISTS`), `mailWatch` in `config.ts`, and the `MailWatch` block and its `stop` in `main.ts`.

@@ -934,7 +934,9 @@ export type EventBody =
     }
   // One per file: a repeated path on the same itemId replaces that file's
   // diff, a new path adds one.
-  | { type: 'edit.diff'; itemId: string; path: string; hunks: Hunk[] }
+  // moved: it came with the thread from another runner, whose paths these
+  // are: shown, but an edit of an earlier message never undoes it here.
+  | { type: 'edit.diff'; itemId: string; path: string; hunks: Hunk[]; moved?: true }
   | {
       type: 'approval.requested';
       approvalId: string;

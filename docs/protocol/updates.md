@@ -252,7 +252,7 @@ string, upstream: UpstreamStatus }`: no `tag` when nothing went out, with
 After each check that finds a release main doesn't have, the runner may
 start a thread to bring it in (`runner/src/bring-in.ts`), as Bring Them In
 would: titled "Bring in Mike's release of 6 Nov", in the release's checkout,
-full access, `startedBy` `{ kind: "runner", label: "Threadbear" }`. It does
+on the install's default mode (not always full access), `startedBy` `{ kind: "runner", label: "Threadbear", why }`. It does
 so once `releases.bringIn` days have passed since the last one started (or
 since it first looked), straight away for a release with an important commit
 it hasn't acted on, and never with `"off"`. While the last thread it

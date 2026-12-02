@@ -3,7 +3,7 @@
 // patch-trust.ts (24 Nov 2026) as a plain move, so claude-trust.ts can follow
 // a settings file's scripts without importing patch-trust.ts, which imports it
 // (mikecann-lint's no-import-cycle).
-import fs from 'node:fs';
+import fs from './trusted-fs.ts';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseSync } from 'oxc-parser';

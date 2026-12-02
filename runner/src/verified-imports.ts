@@ -45,8 +45,7 @@
 // `new URL('./x', import.meta.url)` mean what they did (`import.meta.url`
 // itself carries the query). CommonJS has no graph of its own in Node's
 // cache, so a trusted patch's graph refuses it (load, below).
-import crypto from 'node:crypto';
-import fs from 'node:fs';
+import fs, { digestOf } from './trusted-fs.ts';
 import path from 'node:path';
 import { registerHooks } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -83,7 +82,7 @@ export function verifiedUrl(root: string, hash: string, code: Map<string, Buffer
   install();
   // By the patch's path as well as its hash, so two patches whose graphs
   // hash alike still share nothing.
-  const g = crypto.createHash('sha256').update(`${root}\0${hash}`).digest('hex').slice(0, 40);
+  const g = digestOf('sha256', `${root}\0${hash}`).slice(0, 40);
   const url = inGraph(root, g);
   // Noted already: the same path and hash is the same bytes and edges.
   if (sources.has(url)) return url;

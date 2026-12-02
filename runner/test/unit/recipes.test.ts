@@ -190,7 +190,7 @@ test('recipes: adding one starts a thread in its working folder, and the schedul
   assert.throws(() => w.recipes.add('nope'), /no recipe/);
 });
 
-test('recipes: off pauses its schedules and on resumes them; one still setting up just keeps the choice', async () => {
+test('recipes: off pauses its schedules and on resumes them; one still setting up keeps the choice for the schedule its setup makes', async () => {
   const w = world();
   writeRecipe(w.builtin, 'daily-brief', { name: 'Daily brief', icon: '☀️', description: 'A short note.' });
   w.recipes.add('daily-brief');
@@ -198,12 +198,88 @@ test('recipes: off pauses its schedules and on resumes them; one still setting u
   assert.equal(w.recipes.get('daily-brief').state, 'settingUp');
   w.schedules.push(schedule('s1', { createdBy: 't1' }));
   assert.equal(w.recipes.get('daily-brief').state, 'off', 'it was switched off while setting up');
-  assert.equal(w.schedules[0].paused, false);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(w.schedules[0].paused, true, "off, so the schedule its setup made doesn't run");
   await w.recipes.setOn('daily-brief', false);
   assert.equal(w.schedules[0].paused, true);
   const r = await w.recipes.setOn('daily-brief', true);
   assert.equal(r.state, 'on');
   assert.equal(w.schedules[0].paused, false);
+});
+
+test("recipes: a pause owed to a recipe switched off while setting up is asked again when it fails, and a switch back on waits for one on its way", async () => {
+  const w = world();
+  writeRecipe(w.builtin, 'daily-brief', { name: 'Daily brief', icon: '☀️', description: 'A short note.' });
+  w.recipes.add('daily-brief');
+  await w.recipes.setOn('daily-brief', false);
+  const update = w.deps.schedules.update;
+  let fails = 1;
+  let release = () => {};
+  let gate: Promise<void> | undefined;
+  w.deps.schedules.update = async (p) => {
+    if (gate) await gate;
+    if (fails > 0) {
+      fails--;
+      throw new Error('the backend is being updated');
+    }
+    return update(p);
+  };
+  w.schedules.push(schedule('s1', { createdBy: 't1' }));
+  w.recipes.get('daily-brief');
+  await new Promise((r) => setImmediate(r));
+  assert.equal(w.schedules[0].paused, false, 'the first pause failed');
+  // The next look asks again.
+  w.recipes.get('daily-brief');
+  await new Promise((r) => setImmediate(r));
+  assert.equal(w.schedules[0].paused, true, 'paused at the second ask');
+
+  // Another, whose pause is still on its way when Mike switches it back on.
+  w.schedules.push(schedule('s2', { createdBy: 't1' }));
+  gate = new Promise((r) => (release = () => { gate = undefined; r(); }));
+  w.recipes.get('daily-brief');
+  const on = w.recipes.setOn('daily-brief', true);
+  await new Promise((r) => setImmediate(r));
+  release();
+  const r = await on;
+  assert.equal(r.state, 'on');
+  assert.deepEqual(w.schedules.map((x) => [x.id, x.paused]), [['s1', false], ['s2', false]], 'on, so both run');
+});
+
+test('recipes: a pause still owed when the runner restarts is asked again after it', async () => {
+  const w = world();
+  writeRecipe(w.builtin, 'daily-brief', { name: 'Daily brief', icon: '☀️', description: 'A short note.' });
+  w.recipes.add('daily-brief');
+  await w.recipes.setOn('daily-brief', false);
+  const update = w.deps.schedules.update;
+  w.deps.schedules.update = async () => {
+    throw new Error('the backend is being updated');
+  };
+  w.schedules.push(schedule('s1', { createdBy: 't1' }));
+  w.recipes.get('daily-brief');
+  await new Promise((r) => setImmediate(r));
+  assert.equal(w.schedules[0].paused, false, 'the pause failed');
+  // A restart: the next runner reads recipes.json.
+  w.deps.schedules.update = update;
+  const again = new Recipes(w.deps);
+  again.get('daily-brief');
+  await new Promise((r) => setImmediate(r));
+  assert.equal(w.schedules[0].paused, true, 'still owed, so paused after the restart');
+});
+
+test('recipes: a schedule its pause has reached, resumed by hand, stays resumed', async () => {
+  const w = world();
+  writeRecipe(w.builtin, 'daily-brief', { name: 'Daily brief', icon: '☀️', description: 'A short note.' });
+  w.recipes.add('daily-brief');
+  await w.recipes.setOn('daily-brief', false);
+  w.schedules.push(schedule('s1', { createdBy: 't1' }));
+  w.recipes.get('daily-brief');
+  await new Promise((r) => setImmediate(r));
+  assert.equal(w.schedules[0].paused, true);
+  // Mike resumes it in Schedules before the next look.
+  w.schedules[0].paused = false;
+  w.recipes.get('daily-brief');
+  await new Promise((r) => setImmediate(r));
+  assert.equal(w.schedules[0].paused, false, 'nothing was owed any more');
 });
 
 test("recipes: one that switches an experiment is on while it is, and its switch is the experiment's", async () => {

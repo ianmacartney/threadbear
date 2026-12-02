@@ -30,7 +30,7 @@ import {
 } from './appserver.ts';
 import { runsAsCodeByName } from '../../code-writes.ts';
 import { hookTrust, sameHome, shareCodexHome, type MainHook } from '../../codex-home-share.ts';
-import { CodexApprovals, type OpenMcpCall } from './approvals.ts';
+import { CodexApprovals, type OpenMcpCall, type TrackedFileChange } from './approvals.ts';
 import { CodexTools, dynamicToolSpecs, toolGuidance, type ToolDefinition } from './tools.ts';
 import { CodexNormalizer, errorKind, limitsFromAccount, limitsFromRateLimits } from './normalize.ts';
 import { placePictures } from '../../pictures.ts';
@@ -634,6 +634,9 @@ type ActiveTurn = {
   // turn/start answer from the first Codex turn cannot overwrite the follow-up's
   // codexTurnId or state.
   attempt: number;
+  // The folder Codex is executing this turn in (setCwd updates this.cwd for the
+  // next turn, not the active one).
+  cwd: string;
 };
 
 type State = 'starting' | 'ready' | 'turnPending' | 'turnActive' | 'closing' | 'closed';
@@ -671,6 +674,7 @@ export class CodexSession implements AgentSession {
   private waitTimers: NodeJS.Timeout[] = [];
   private rules: Set<string>;
   private itemPaths = new Map<string, string[]>();
+  private itemChanges = new Map<string, TrackedFileChange>();
   private openMcpCalls = new Map<string, OpenMcpCall>();
   // Settings applied on the next turn/start.
   private model?: string;
@@ -751,7 +755,13 @@ export class CodexSession implements AgentSession {
       addRules: (rules) => this.addRules(rules),
       note: (text) => this.sink.output({ kind: 'event', event: { type: 'system.note', text } }),
       cwd: () => this.cwd,
+      turnCwd: (turnId) => {
+        if (!turnId || !this.turn || this.turn.codexTurnId !== turnId) return undefined;
+        return this.turn.cwd;
+      },
+      activeTurnCwd: () => (this.turn?.codexTurnId ? this.turn.cwd : undefined),
       itemPaths: (id) => this.itemPaths.get(id),
+      itemChanges: (id) => this.itemChanges.get(id),
       openMcpCalls: (server, tool) => [...this.openMcpCalls.values()].filter((c) => c.server === server && c.tool === tool),
       runsAsCode: (file) => runsAsCodeByName(file) || (opts.runsAsCode?.(file) ?? false),
       callTool: async (params, o) => {
@@ -971,6 +981,9 @@ export class CodexSession implements AgentSession {
 
   private route(method: string, params: unknown): void | Promise<void> {
     const p = (params && typeof params === 'object' ? params : {}) as Record<string, unknown>;
+    // An oversized line's scraped threadId/itemId can come from a diff body, so
+    // invalidate every in-flight fileChange before routing by threadId.
+    if (method === OVERSIZED_LINE) this.invalidateAllItemChanges();
     if (method === 'serverRequest/resolved') return this.approvals.resolved(p.requestId as RequestId);
     let tid = typeof p.threadId === 'string' ? p.threadId : undefined;
     if (method === 'thread/started') tid = (p.thread as { id?: string } | undefined)?.id;
@@ -1071,20 +1084,79 @@ export class CodexSession implements AgentSession {
   }
 
   // What the session needs to know about its own items: which commands are
-  // open (to stop them after an interrupt) and which paths an edit touches
-  // (for the approval card's title).
+  // open (to stop them after an interrupt) and which paths/diffs an edit
+  // touches (for the approval card's title and Auto's card reviewer).
   private trackItem(method: string, p: Record<string, unknown>): void {
+    if (method === 'item/fileChange/patchUpdated') {
+      const id = typeof p.itemId === 'string' ? p.itemId : undefined;
+      if (!id) return;
+      const turnId = typeof p.turnId === 'string' ? p.turnId : undefined;
+      const prev = this.itemChanges.get(id);
+      if (!prev) {
+        // Missed item/started: patchUpdated only carries updated paths, not the whole patch.
+        this.itemPaths.delete(id);
+        this.itemChanges.set(id, { changes: [], version: 1, valid: false, ...(turnId ? { turnId } : {}) });
+        if (this.itemChanges.size > 200) this.itemChanges.delete(this.itemChanges.keys().next().value!);
+        return;
+      }
+      const turnMismatch = Boolean(turnId && prev.turnId && turnId !== prev.turnId);
+      if (!Array.isArray(p.changes) || turnMismatch) {
+        this.itemPaths.delete(id);
+        this.itemChanges.set(id, { changes: prev.changes, version: prev.version + 1, valid: false, ...(prev.turnId ? { turnId: prev.turnId } : {}) });
+        return;
+      }
+      const next = [...prev.changes];
+      let valid = prev.valid;
+      for (const u of p.changes) {
+        const up = u && typeof u === 'object' ? (u as { path?: unknown }).path : undefined;
+        if (typeof up !== 'string' || !up) {
+          valid = false;
+          continue;
+        }
+        const matches = next.reduce<number[]>((acc, cur, idx) => {
+          if (cur && typeof cur === 'object' && (cur as { path?: unknown }).path === up) acc.push(idx);
+          return acc;
+        }, []);
+        if (matches.length === 1) next[matches[0]!] = u;
+        else if (matches.length === 0) next.push(u);
+        else valid = false;
+      }
+      this.itemChanges.set(id, { changes: next, version: prev.version + 1, valid, ...(prev.turnId ? { turnId: prev.turnId } : {}) });
+      if (valid) {
+        this.itemPaths.set(id, extractChangePaths(next));
+        if (this.itemPaths.size > 200) this.itemPaths.delete(this.itemPaths.keys().next().value!);
+      } else {
+        this.itemPaths.delete(id);
+      }
+      return;
+    }
     if (method !== 'item/started' && method !== 'item/completed') return;
-    const item = p.item as { type?: string; id?: string; changes?: { path?: unknown; kind?: { move_path?: unknown } }[]; server?: unknown; tool?: unknown; arguments?: unknown } | undefined;
+    const item = p.item as { type?: string; id?: string; changes?: unknown[]; server?: unknown; tool?: unknown; arguments?: unknown } | undefined;
     if (!item || typeof item.id !== 'string') return;
     if (item.type === 'commandExecution') {
       if (method === 'item/started') this.turn?.openCommands.add(item.id);
       else this.turn?.openCommands.delete(item.id);
-    } else if (item.type === 'fileChange' && method === 'item/started' && Array.isArray(item.changes)) {
-      // A rename's new name too: a file moved to .threadbear/patches is
-      // written there (code-writes.ts).
-      this.itemPaths.set(item.id, item.changes.flatMap((c) => [c?.path, c?.kind?.move_path]).filter((x): x is string => typeof x === 'string' && x !== ''));
-      if (this.itemPaths.size > 200) this.itemPaths.delete(this.itemPaths.keys().next().value!);
+    } else if (item.type === 'fileChange') {
+      if (method === 'item/started') {
+        const turnId = typeof p.turnId === 'string' ? p.turnId : undefined;
+        if (Array.isArray(item.changes)) {
+          // A rename's new name too: a file moved to .threadbear/patches is
+          // written there (code-writes.ts).
+          this.itemPaths.set(item.id, extractChangePaths(item.changes));
+          if (this.itemPaths.size > 200) this.itemPaths.delete(this.itemPaths.keys().next().value!);
+          const prev = this.itemChanges.get(item.id);
+          this.itemChanges.set(item.id, { changes: item.changes, version: (prev?.version ?? 0) + 1, valid: true, ...(turnId ? { turnId } : {}) });
+          if (this.itemChanges.size > 200) this.itemChanges.delete(this.itemChanges.keys().next().value!);
+        } else {
+          this.itemPaths.delete(item.id);
+          const prev = this.itemChanges.get(item.id);
+          this.itemChanges.set(item.id, { changes: [], version: (prev?.version ?? 0) + 1, valid: false, ...(turnId ? { turnId } : {}) });
+          if (this.itemChanges.size > 200) this.itemChanges.delete(this.itemChanges.keys().next().value!);
+        }
+      } else {
+        this.itemChanges.delete(item.id);
+        this.itemPaths.delete(item.id);
+      }
     } else if (item.type === 'mcpToolCall') {
       if (method === 'item/started') {
         if (typeof item.server === 'string' && typeof item.tool === 'string') {
@@ -1095,6 +1167,13 @@ export class CodexSession implements AgentSession {
         this.openMcpCalls.delete(item.id);
       }
     }
+  }
+
+  private invalidateAllItemChanges(): void {
+    for (const [k, prev] of this.itemChanges) {
+      this.itemChanges.set(k, { changes: prev.changes, version: prev.version + 1, valid: false, ...(prev.turnId ? { turnId: prev.turnId } : {}) });
+    }
+    this.itemPaths.clear();
   }
 
   private toNormalizer(method: string, params: unknown): void {
@@ -1117,14 +1196,14 @@ export class CodexSession implements AgentSession {
     const tid = (params as { threadId?: unknown } | undefined)?.threadId ?? (params as { conversationId?: unknown } | undefined)?.conversationId;
     // Everything on this connection belongs to this session; anything not
     // from its own thread came from a subagent.
-    const fromChild = typeof tid === 'string' && Boolean(this.threadId) && tid !== this.threadId;
+    const fromChild = !this.threadId || typeof tid !== 'string' || !tid || tid !== this.threadId;
     this.approvals.handle(id, method, params, { fromChild });
   }
 
   // ---- Turns
 
   private newTurn(o: { ids: string[]; own: boolean; codexTurnId?: string }): ActiveTurn {
-    return { ...o, startedAt: this.now(), interruptRequested: false, steerQueue: [], steers: [], ending: false, dropped: [], openCommands: new Set(), attempt: 0 };
+    return { ...o, startedAt: this.now(), interruptRequested: false, steerQueue: [], steers: [], ending: false, dropped: [], openCommands: new Set(), attempt: 0, cwd: this.sentCwd };
   }
 
   // Messages waiting for a turn/start, kept in the order they were sent:
@@ -1209,7 +1288,7 @@ export class CodexSession implements AgentSession {
     if (input.id) params.clientUserMessageId = input.id;
     // Codex keeps the folder, model and effort set on a turn for the turns
     // after it, so each is sent when it's set (the folder only when it moved).
-    if (realOrSelf(this.cwd) !== realOrSelf(this.sentCwd)) params.cwd = this.cwd;
+    if (!this.sentCwd || realOrSelf(this.cwd) !== realOrSelf(this.sentCwd)) params.cwd = this.cwd;
     const model = this.model ?? (this.modelChanged ? this.opts.account.defaultModel : undefined);
     if (model) params.model = model;
     const effort = this.effort ?? (this.effortChanged ? this.ownEffort(model) : undefined);
@@ -1245,9 +1324,10 @@ export class CodexSession implements AgentSession {
     const params = this.turnParams(input);
     const sentBefore = this.sentCwd;
     if (params.cwd) this.sentCwd = params.cwd;
+    turn.cwd = this.sentCwd;
     const attempt = turn.attempt;
     this.normalizer.startingTurn?.(input.id);
-    this.commandOrTurn(input, params, sentBefore)
+    this.commandOrTurn(input, params, sentBefore, turn)
       .then((res) => this.enqueue(() => this.turnStartAnswered(turn, attempt, res)))
       .catch((e: unknown) => this.enqueue(() => this.turnStartFailed(turn, attempt, e)));
   }
@@ -1258,11 +1338,14 @@ export class CodexSession implements AgentSession {
   // is a turn/start, with the skill a /<skill> names added to it.
   // sentBefore: a folder move this turn would have carried isn't carried
   // by a compaction or review, so the next turn/start sends it.
-  private async commandOrTurn(input: UserInput, params: TurnStartParams, sentBefore: string): Promise<TurnStartResponse> {
+  private async commandOrTurn(input: UserInput, params: TurnStartParams, sentBefore: string, turn: ActiveTurn): Promise<TurnStartResponse> {
     const cmd = parseCommand(input.text);
     if (!cmd || !this.threadId) return this.turnStart(params);
     const name = cmd.name.toLowerCase();
-    if (name === 'compact' && params.cwd) this.sentCwd = sentBefore;
+    if (name === 'compact' && params.cwd) {
+      this.sentCwd = sentBefore;
+      turn.cwd = sentBefore;
+    }
     if (name === 'compact') {
       await this.proc.request('thread/compact/start', { threadId: this.threadId });
       // No turn in the answer; turn/started brings its id (turnStarted).
@@ -1339,6 +1422,12 @@ export class CodexSession implements AgentSession {
   private turnStartFailed(turn: ActiveTurn, attempt: number, e: unknown): void {
     if (this.turn !== turn || turn.attempt !== attempt || this.state === 'closing' || this.state === 'closed') return;
     if (e instanceof CodexExitedError) return; // the exit handler reports it
+    // If turn/started already confirmed this attempt, Codex accepted the turn
+    // (and its cwd) even though the RPC reply timed out: keep it alive.
+    if (turn.codexTurnId) return;
+    // Server acceptance of params.cwd is uncertain on timeout/failure: force
+    // the next turn/start to send cwd explicitly instead of assuming rollback.
+    this.sentCwd = '';
     const keepSteers = Boolean(turn.nudged && !turn.interruptRequested && turn.steerQueue.length);
     if (keepSteers) {
       this.held.unshift(...turn.steerQueue);
@@ -1347,6 +1436,10 @@ export class CodexSession implements AgentSession {
     }
     const steerIds = keepSteers ? [] : turn.steerQueue.map((m) => m.id).filter((x): x is string => Boolean(x));
     this.turn = undefined;
+    // The waits of messages held behind it end with it, as at
+    // turn/completed: left, they'd fail a later held message early and stop
+    // the next turn's own waits starting.
+    this.clearWaitTimers();
     this.state = 'ready';
     const error = errText(e);
     const kind = errorKind(undefined, error);
@@ -1516,17 +1609,12 @@ export class CodexSession implements AgentSession {
     this.state = 'turnPending';
     this.sink.output({ kind: 'endTurnNudge' });
     const params = this.turnParams({ text: CODEX_END_TURN_NUDGE, images: [] });
-    const sentBefore = this.sentCwd;
     if (params.cwd) this.sentCwd = params.cwd;
+    turn.cwd = this.sentCwd;
     this.normalizer.startingTurn?.(undefined);
     this.turnStart(params)
       .then((res) => this.enqueue(() => this.turnStartAnswered(turn, attempt, res)))
-      .catch((e: unknown) =>
-        this.enqueue(() => {
-          if (this.turn === turn && turn.attempt === attempt) this.sentCwd = sentBefore;
-          this.turnStartFailed(turn, attempt, e);
-        }),
-      );
+      .catch((e: unknown) => this.enqueue(() => this.turnStartFailed(turn, attempt, e)));
   }
 
   // Fills in which runner messages the turn answered, and how many wait for
@@ -1730,6 +1818,16 @@ export class CodexSession implements AgentSession {
   get binaryPath(): string | undefined {
     return this.proc.binaryPath;
   }
+}
+
+function extractChangePaths(changes: unknown[]): string[] {
+  return changes
+    .flatMap((c) => {
+      if (!c || typeof c !== 'object') return [];
+      const row = c as { path?: unknown; kind?: { move_path?: unknown } };
+      return [row.path, row.kind?.move_path];
+    })
+    .filter((x): x is string => typeof x === 'string' && x !== '');
 }
 
 function fallbackResult(turn: TurnNotification['turn'], t: ActiveTurn, now: number): TurnResult {

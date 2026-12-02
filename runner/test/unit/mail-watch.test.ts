@@ -9,6 +9,7 @@ import path from 'node:path';
 import { makeHarness, tmpDir } from '../helpers/fakes.ts';
 import { PATIENCE_MS } from '../helpers/patience.ts';
 import type { Logger } from '../../src/log.ts';
+import { SessionNotFoundError } from '../../src/adapters/types.ts';
 import type { ModelResult } from '../../src/models/index.ts';
 import { HELD_MAIL_HEAD } from '../../src/runner/mail.ts';
 import { MailWatch, SORT_SYSTEM, UNTRUSTED, digestText, dueSlot, isBuildEmail, parseEmails, quoted, readSort, type Email, type MailThread, type MailWatchSettings } from '../../src/mail-watch.ts';
@@ -688,6 +689,59 @@ test('mailWatch runner: a kept email goes before the next message its agent read
   h.runner.send(id, 'And now?');
   await until(() => sentTexts(h, id).some((t) => t.includes('And now?')), 'the second message');
   assert.doesNotMatch(sentTexts(h, id).find((t) => t.includes('And now?'))!, /From: Apple/);
+});
+
+test('mailWatch runner: a kept email waits for a message, not a slash command, which reaches the CLI as typed', async () => {
+  const h = harness();
+  const id = h.runner.create({ text: 'Release Walkies', accountId: 'claude-main' }).thread.id;
+  finish(h, id);
+  await until(() => h.runner.get(id).status === 'idle', 'idle');
+  assert.equal(h.runner.holdMail(id, '---- Email ----\nFrom: Apple', 'Kept the email from Apple for this thread.'), true);
+  h.runner.send(id, '/compact');
+  await until(() => sentTexts(h, id).some((t) => t.includes('/compact')), 'the command sent');
+  assert.equal(sentTexts(h, id).find((t) => t.includes('/compact')), '/compact', 'the command goes bare, so the CLI runs it');
+  finish(h, id);
+  await until(() => h.runner.get(id).status === 'idle', 'idle again');
+  h.runner.send(id, 'How is it going?');
+  await until(() => sentTexts(h, id).some((t) => t.includes('How is it going?')), 'the message sent');
+  assert.match(sentTexts(h, id).find((t) => t.includes('How is it going?'))!, /From: Apple/, 'the email went with the next message instead');
+});
+
+test("mailWatch runner: a kept email goes to the fresh session when the old one can't be resumed", async () => {
+  const first = harness();
+  const id = first.runner.create({ text: 'Release Walkies', accountId: 'claude-main' }).thread.id;
+  finish(first, id);
+  await until(() => first.runner.get(id).status === 'idle', 'idle');
+  const h = first.restart();
+  assert.equal(h.runner.holdMail(id, '---- Email ----\nFrom: Apple', 'Kept the email from Apple for this thread.'), true);
+  h.runner.send(id, 'Anything new?');
+  const resumed = h.adapter.last;
+  assert.equal(resumed.opts.resume, true);
+  await until(() => resumed.sent.length > 0, 'sent to the resumed session');
+  assert.match(String(resumed.sent.at(-1)!.text), /From: Apple/);
+  resumed.sink.exited(new SessionNotFoundError('gone'));
+  await until(() => h.adapter.last !== resumed && h.adapter.last.sent.length > 0, 'a fresh session');
+  assert.match(String(h.adapter.last.sent[0].text), /From: Apple[\s\S]*Anything new\?$/, 'the fresh session gets the email the gone one did');
+});
+
+test('mailWatch runner: a kept email whose message the CLI never read, stopped, is kept again', async () => {
+  const h = harness();
+  const id = h.runner.create({ text: 'Release Walkies', accountId: 'claude-main' }).thread.id;
+  finish(h, id);
+  await until(() => h.runner.get(id).status === 'idle', 'idle');
+  assert.equal(h.runner.holdMail(id, '---- Email ----\nFrom: Apple', 'Kept the email from Apple for this thread.'), true);
+  h.runner.send(id, 'Anything new?');
+  await until(() => sentTexts(h, id).some((t) => t.includes('Anything new?')), 'the message sent');
+  const s = session(h, id);
+  const carrier = s.sent.at(-1)!.id!;
+  assert.match(String(s.sent.at(-1)!.text), /From: Apple/);
+  // Stopped before the CLI read it (Codex drops one it took while starting).
+  h.runner.interrupt(id);
+  s.result('interrupted', 0, undefined, { unreceived: [carrier], answered: [carrier], usage: { inputTokens: 0, outputTokens: 0 } });
+  await until(() => h.runner.get(id).status !== 'running', 'stopped');
+  h.runner.send(id, 'And now?');
+  await until(() => sentTexts(h, id).some((t) => t.includes('And now?')), 'the next message sent');
+  assert.match(sentTexts(h, id).find((t) => t.includes('And now?'))!, /From: Apple/, 'the email goes again');
 });
 
 test('mailWatch runner: an email wakes a hibernating thread with a turn to check it; an awake one is not woken', async () => {

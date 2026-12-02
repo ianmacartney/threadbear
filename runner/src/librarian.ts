@@ -18,7 +18,8 @@ import type { Clock, TimerHandle } from './clock.ts';
 import type { Logger } from './log.ts';
 import type { Models, ModelFailure } from './models/index.ts';
 import type { Notification, ThreadActivity } from './runner.ts';
-import type { ImageRef, LibrarianEntry, LibrarianJob, LibrarianOutcome, LibrarianReason, LibrarianStatus } from './protocol.ts';
+import type { ImageRef, LibrarianEntry, LibrarianJob, LibrarianOutcome, LibrarianReason, LibrarianStatus, PermissionMode } from './protocol.ts';
+import { lowerMode } from './access.ts';
 import { ErrorCode, RpcError } from './protocol.ts';
 import type { ThreadRecord } from './store.ts';
 import type { ProjectRecord, Projects } from './projects.ts';
@@ -28,7 +29,7 @@ import { findUp, isInside } from './patches.ts';
 import { SYMBOLS, fileHash, findIcons, storeIcon, storedIconOk } from './project-icons.ts';
 import { userLine } from './user-name.ts';
 import { trimEndOf, trimStartOf } from './linear-text.ts';
-import { instructionLikeMemory, isTier1VaultPath, isTier2TopicPath, isTier2VaultPath, normalizeVaultPath, threadTaint, withDreamerSource, type VaultDreamerStatus } from './memory-vault.ts';
+import { instructionLikeMemory, isTier1VaultPath, isTier2TopicPath, isTier2VaultPath, mergeIndexLines, normalizeVaultPath, threadTaint, withDreamerSource, type VaultDreamerStatus } from './memory-vault.ts';
 import { TASK_TITLE_MAX, type ProjectTask, type ProjectTaskStore } from './project-tasks-store.ts';
 
 export type LibrarianVault = {
@@ -145,6 +146,15 @@ const DREAM_SEEN_CAP = 500;
 const DREAM_MAX_WRITES = 6;
 const DREAM_MAX_PROPOSALS = 3;
 const DREAM_MAX_PRUNES = 4;
+// How much of each scope's MEMORY.md the Dreamer is shown: whole lines, so
+// one it writes back is never a line cut short (merged in as a new one).
+const DREAM_INDEX_SHOWN = 2500;
+const shownIndex = (idx: string) => {
+  if (idx.length <= DREAM_INDEX_SHOWN) return idx;
+  // Nothing of a first line longer than that: its write is merged anyway.
+  const cut = idx.lastIndexOf('\n', DREAM_INDEX_SHOWN);
+  return cut >= 0 ? idx.slice(0, cut + 1) : '';
+};
 
 type DreamState = {
   lastRunAt?: string;
@@ -579,7 +589,20 @@ export class Librarian {
       this.log.info('librarian skipped a quiet catch-up', { threadId: rec.id });
       return;
     }
-    const prompt = this.prompt(rec, job);
+    // Its access as the prompt is read, or the least it was raised from:
+    // what comes back is from words it wrote then (projects.ts, Brief
+    // ceilings). The projects in the prompt are as a thread with that access
+    // is told them, so nothing in it is from a thread with less.
+    let readAt: PermissionMode = lowerMode(rec.permissionMode ?? 'ask', rec.lowestMode ?? rec.permissionMode ?? 'ask');
+    let prompt = this.prompt(rec, job, readAt);
+    // Other threads' words in it (titles and conditions of threads waiting on
+    // this one or on a topic): no higher than the least of them. Asked again
+    // at that, so the projects in it are as such a thread is told them.
+    const floor = this.promptFloor(rec, readAt);
+    if (floor !== readAt) {
+      readAt = floor;
+      prompt = this.prompt(rec, job, readAt);
+    }
     const seenThread = this.shownThread.get(rec.id) ?? [];
     this.shownThread.delete(rec.id);
     // rec is the live record: the title as the model saw it, so a rename
@@ -626,7 +649,7 @@ export class Librarian {
       this.log.info('librarian dropped a look at a thread that has gone', { threadId: rec.id, stopped: this.stopped });
       return;
     }
-    this.apply(job, rec, wakes, prompt, title);
+    this.apply(job, rec, wakes, prompt, title, readAt);
     this.markLooked(rec, job, picked.refused);
   }
 
@@ -861,14 +884,28 @@ export class Librarian {
     return !since.links && since.chars < CATCH_UP_MIN_CHARS;
   }
 
-  private prompt(rec: ThreadRecord, job: LibrarianJob): string {
-    const list = this.projects.list();
+  // The least access of the other threads whose words a look's prompt has
+  // (waitingFor's topics, waitedOnFor's conditions, the threads of the open
+  // questions it was shown that aren't Mike's), and `at`.
+  private promptFloor(rec: ThreadRecord, at: PermissionMode): PermissionMode {
+    const asked = (this.shownQuestions.get(rec.id) ?? []).filter((q) => q.by !== 'you');
+    const ids = [...this.waitingFor(rec).map((w) => w.threadId), ...(this.host.waitedOnFor?.(rec.id) ?? []).map((w) => w.threadId), ...asked.flatMap((q) => (q.threadIds.length ? q.threadIds : ['']))];
+    let floor = at;
+    for (const id of ids) {
+      const t = this.host.threadRecords().find((r) => r.id === id);
+      floor = lowerMode(floor, lowerMode(t?.permissionMode ?? 'ask', t?.lowestMode ?? t?.permissionMode ?? 'ask'));
+    }
+    return floor;
+  }
+
+  private prompt(rec: ThreadRecord, job: LibrarianJob, readAt: PermissionMode = 'ask'): string {
+    const list = this.projects.list().map((p) => ({ ...p, ...(this.projects.briefAt(p.id, readAt) ?? { title: '(written by a thread with less access)', folders: [], goals: '', state: '' }) }));
     const lines: string[] = [];
     lines.push('Projects:');
     if (!list.length) lines.push('(none yet)');
     for (const p of list) {
       const state = p.state.split('\n')[0]?.slice(0, 160);
-      lines.push(`- ${p.id} "${p.title}"${(p.titleBy ?? p.createdBy) === 'mike' ? ' (named by the user: keep it)' : ''}; folders: ${p.folders.map((f) => this.tilde(f)).join(', ') || 'none'}` + (p.goals ? `; goals: ${p.goals.slice(0, 200).replace(/\s+/g, ' ')}` : '') + (state ? `; state: ${state}` : '') + (p.links.length ? `; links: ${p.links.map((l) => l.url).join(' ')}` : ''));
+      lines.push(`- ${p.id} "${p.title}"${(p.titleBy ?? p.createdBy) === 'mike' ? ' (named by the user: keep it)' : ''}; folders: ${p.folders.map((f) => this.tilde(f)).join(', ') || 'none'}` + (p.goals ? `; goals: ${p.goals.slice(0, 200).replace(/\s+/g, ' ')}` : '') + (state ? `; state: ${state}` : ''));
     }
     lines.push('');
     lines.push(`Thread "${rec.title}", in ${this.tilde(rec.cwd)}${this.isRepo(rec.cwd) ? '' : ' (not a repo: a catch-all folder)'}`);
@@ -975,7 +1012,7 @@ export class Librarian {
     return { added, solved };
   }
 
-  private apply(job: LibrarianJob, rec: ThreadRecord, a: Answer, seen = '', title = rec.title): void {
+  private apply(job: LibrarianJob, rec: ThreadRecord, a: Answer, seen = '', title = rec.title, readAt: PermissionMode = 'ask'): void {
     const live = new Map(this.projects.list().map((p) => [p.id, p]));
     // A thread its agent or Mike filed is theirs to file: the look only
     // keeps its line and the state of the projects it's in.
@@ -997,6 +1034,10 @@ export class Librarian {
       if (order.indexOf(o) > order.indexOf(outcome)) outcome = o;
     };
     // A new project, when nothing fits.
+    // What it writes into a project's brief came from this thread's
+    // conversation: as far as that thread reaches (projects.ts, Brief
+    // ceilings), as it would writing it itself.
+    const readFrom = { ceiling: lowerMode(readAt, this.host.threadRecords().find((t) => t.id === rec.id)?.permissionMode ?? 'ask'), derived: true } as const;
     const fresh = readNew(a.new);
     const given = fresh ? fresh.folders.map((f) => this.expand(f)) : [];
     const proposed = given.map((f) => this.canonical(f));
@@ -1014,7 +1055,7 @@ export class Librarian {
       this.log.info('librarian did not make a project on folders other projects have', { threadId: rec.id, title: fresh.title, folders: proposed.map((f) => this.tilde(f)) });
     } else if (fresh && !wanted.length) {
       try {
-        const p = this.projects.create({ title: fresh.title, folders, goals: fresh.goals, state: fresh.state, by: 'librarian', byThread: rec.id });
+        const p = this.projects.create({ title: fresh.title, folders, goals: fresh.goals, state: fresh.state, by: 'librarian', byThread: rec.id, ...readFrom });
         this.projects.changeMembership(rec.id, { add: [p.id], by: 'librarian', why: fresh.why ? { [p.id]: fresh.why } : undefined });
         said.push(`Made ${p.title} and put it there`);
         if (fresh.why) joinedWhy[p.id] = fresh.why;
@@ -1077,7 +1118,7 @@ export class Librarian {
           .map((f) => this.canonical(this.expand(f)))
           .filter((f) => this.freeFolder(f, pid) && !p.folders.includes(f));
         if (!add.length) continue;
-        this.projects.update(pid, { folders: [...p.folders, ...add] });
+        this.projects.update(pid, { folders: [...p.folders, ...add], ...readFrom });
         said.push(`Added ${add.map((f) => this.tilde(f)).join(', ')} to ${p.title}`);
         ids.add(pid);
         bump('updated');
@@ -1110,7 +1151,7 @@ export class Librarian {
       for (const [pid, text] of Object.entries(a.state as Record<string, unknown>)) {
         const p = this.projects.record(pid);
         if (!p || !member.has(pid) || typeof text !== 'string' || !text.trim() || text.trim() === p.state) continue;
-        this.projects.update(pid, { state: text.trim().slice(0, 2000) });
+        this.projects.update(pid, { state: text.trim().slice(0, 2000), ...readFrom });
         updated.push(p.title);
         ids.add(pid);
       }
@@ -1138,7 +1179,7 @@ export class Librarian {
         const next = projectTitle(name);
         if (!next || next.toLowerCase() === p.title.toLowerCase()) continue;
         try {
-          this.projects.update(pid, { title: next, by: 'librarian' });
+          this.projects.update(pid, { title: next, by: 'librarian', ...readFrom });
         } catch (e) {
           this.log.warn('librarian could not rename a project', { projectId: pid, error: String(e) });
           continue;
@@ -1373,7 +1414,9 @@ export class Librarian {
     if (this.stopped || this.keywordTimer) return;
     this.keywordTimer = this.clock.setTimeout(() => {
       this.keywordTimer = undefined;
-      void this.keywordSweep().finally(() => this.keywordsSoon());
+      // Caught here: uncaught, a pass that throws (a file or git call)
+      // restarts the runner.
+      void this.keywordSweep().catch((e: unknown) => this.log.warn('librarian keyword pass failed', { error: String(e) })).finally(() => this.keywordsSoon());
     }, KEYWORD_SWEEP_MS);
   }
 
@@ -1448,7 +1491,7 @@ export class Librarian {
     if (this.stopped || this.dreamTimer) return;
     this.dreamTimer = this.clock.setTimeout(() => {
       this.dreamTimer = undefined;
-      void this.dreamSweep().finally(() => this.dreamSoon());
+      void this.dreamSweep().catch((e: unknown) => this.log.warn('librarian dreamer pass failed', { error: String(e) })).finally(() => this.dreamSoon());
     }, DREAM_SWEEP_MS);
   }
 
@@ -1529,7 +1572,7 @@ export class Librarian {
         const idx = vault.read(idxPath);
         const topics = vault.listTopicFiles(scope);
         vaultLines.push(`### ${scope}`);
-        vaultLines.push(idx ? `MEMORY.md:\n${idx.slice(0, 2500)}` : 'MEMORY.md: (none yet)');
+        vaultLines.push(idx ? `MEMORY.md:\n${shownIndex(idx)}` : 'MEMORY.md: (none yet)');
         if (topics.length) vaultLines.push(`Existing topic files: ${topics.join(', ')}`);
         vaultLines.push('');
       }
@@ -1587,6 +1630,38 @@ export class Librarian {
         const gone = [...held].filter((t) => scopeOf(t) === scope).map((t) => `topics/${t.split('/').at(-1)}`);
         if (gone.length) tier2Writes[rel] = body.split('\n').filter((l) => !gone.some((g) => l.includes(g))).join('\n');
       }
+      // Prunes first, so an index merged below leaves out exactly the topics
+      // that went (at most DREAM_MAX_PRUNES; one pruneTopic refuses stays).
+      let prunedCount = 0;
+      const pruned: string[] = [];
+      if (Array.isArray(parsed?.prune)) {
+        for (const rawRel of parsed.prune) {
+          if (prunedCount >= DREAM_MAX_PRUNES) break;
+          if (typeof rawRel !== 'string') continue;
+          const rel = normalizeVaultPath(rawRel);
+          if (!rel || !isTier2TopicPath(rel) || !swept(rel)) continue;
+          if (vault.pruneTopic(rel, 'dreamer')) {
+            prunedCount++;
+            pruned.push(rel);
+          }
+        }
+      }
+      // Pruned and written in one answer: the prune stands, as it did when
+      // prunes went after the writes.
+      for (const rel of pruned) delete tier2Writes[rel];
+
+      // An index longer than the model was shown isn't replaced by its
+      // write, or the lines past the cut (the newest, as remember adds at
+      // the end) would go: its new lines are added to the index as it is
+      // now, and the lines of topics just pruned go from both.
+      for (const [rel, body] of Object.entries(tier2Writes)) {
+        if (!rel.endsWith('/MEMORY.md')) continue;
+        const scope = scopeOf(rel);
+        const gone = pruned.filter((p) => scopeOf(p) === scope).map((p) => `topics/${p.split('/').at(-1)}`);
+        const kept = (text: string) => text.split('\n').filter((l) => !gone.some((g) => l.includes(g))).join('\n');
+        const now = vault.read(rel);
+        tier2Writes[rel] = now === undefined || now.length <= DREAM_INDEX_SHOWN ? kept(body) : mergeIndexLines(kept(now), kept(body));
+      }
 
       let appliedWrites = 0;
       let heldWrites = 0;
@@ -1606,17 +1681,6 @@ export class Librarian {
           const out = vault.proposeRule(rel, rawBody, { author: 'dreamer', scrub: vault.scrub, screen: true });
           if (out.outcome === 'proposed_tier1') proposedCount++;
           else if (out.outcome === 'quarantined_offer') heldWrites++;
-        }
-      }
-
-      let prunedCount = 0;
-      if (Array.isArray(parsed?.prune)) {
-        for (const rawRel of parsed.prune) {
-          if (prunedCount >= DREAM_MAX_PRUNES) break;
-          if (typeof rawRel !== 'string') continue;
-          const rel = normalizeVaultPath(rawRel);
-          if (!rel || !isTier2TopicPath(rel) || !swept(rel)) continue;
-          if (vault.pruneTopic(rel, 'dreamer')) prunedCount++;
         }
       }
 
@@ -1715,7 +1779,9 @@ export class Librarian {
       return;
     }
     const kept = this.keepOldNotes(rec.id, before);
-    this.projects.update(rec.id, { notes: after });
+    // Its prompt had the brief as it stood then: held below Full, the new
+    // notes are no higher, whatever it is now (projects.ts, Brief ceilings).
+    this.projects.update(rec.id, { notes: after, ...(rec.briefCeiling !== undefined ? { ceiling: rec.briefCeiling, derived: true } : {}) });
     this.entry({
       threadId: '',
       threadTitle: '',

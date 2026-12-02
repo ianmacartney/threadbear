@@ -24,6 +24,7 @@ import { fromMike, isAutomaticInput } from './messages.ts';
 import type { RunnerPart } from './part.ts';
 import type { QueuedSend } from '../store.ts';
 import type { TurnResult } from '../adapters/types.ts';
+import { movingFreezes } from '../moves.ts';
 
 // The thread's context (its last model call's, rec.contextTokens) from
 // which a cold wake compacts. Measured on 402 cold wakes of Opus threads
@@ -256,7 +257,7 @@ export const coldCompactPart = {
     const { rec, rt } = st;
     const noted = new Map((pre.meanwhile ?? []).map((m) => [m.id, m.before]));
     // A move to another runner under way: they go with the thread.
-    if (!noted.size || rt.moving) return;
+    if (!noted.size || movingFreezes(rt.moving)) return;
     for (let i = 0; i < rec.queue.length; ) {
       const q = rec.queue[i]!;
       if (isAutomaticInput(q)) {

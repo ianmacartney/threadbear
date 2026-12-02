@@ -3,7 +3,7 @@
 // so patch trust binds the exact evaluated command strings rather than letting
 // runtime-read unhashed data alter what an approved action runs after a reload
 // (Daybreak 210).
-import crypto from 'node:crypto';
+import { digestOf } from './trusted-fs.ts';
 import path from 'node:path';
 import { parseSync } from 'oxc-parser';
 
@@ -51,12 +51,11 @@ const MAX_DEPTH = 16;
 const TYPE_KEYS = new Set(['typeAnnotation', 'typeArguments', 'typeParameters', 'returnType', 'superTypeArguments', 'implements']);
 const TYPE_ONLY = new Set(['TSInterfaceDeclaration', 'TSTypeAliasDeclaration', 'TSDeclareFunction', 'TSModuleDeclaration']);
 
-// Captured at module load before any user patch runs, so a patch importing
-// `node:crypto` and mutating `crypto.createHash` cannot forge digests.
-const nativeCreateHash = crypto.createHash;
+// Through trusted-fs.ts's one-shot hash: a patch importing `node:crypto`
+// and changing what's there can't forge digests.
 
 export function commandSha256(command: string): string {
-  return nativeCreateHash('sha256').update(Buffer.from(command, 'utf8')).digest('hex');
+  return digestOf('sha256', command);
 }
 
 type FileIndex = {

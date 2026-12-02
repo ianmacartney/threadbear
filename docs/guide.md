@@ -701,7 +701,15 @@ access it was allowed at. If you raise the other thread before it arrives
 another Mac, a schedule it set up for that thread), its agent doesn't get
 it: the thread comes to Needs you with a note saying what wasn't passed on
 and where to read it, and a repeating schedule pauses until you resume it
-(resuming it, or Run now, is your OK).
+(resuming it, or Run now, is your OK). A project's brief works the same way:
+what such a thread changed in it with no card (no thread with more access
+was in the project then) isn't put in the instructions of a thread with
+more access, one you raise or put in the project later. That thread is told
+the brief as it last stood at its access, with what you and threads with
+that access changed since, and a line saying `read_project` has the newer
+one. Once you've rewritten in the app what the other thread wrote, every
+thread is told the brief whole again. And a thread you lower
+while it's starting a thread or setting up a schedule makes neither.
 
 A card shows the whole command. On the phone, one that's too long to read
 there in full, one with anything but plain ASCII in it (an accent, an

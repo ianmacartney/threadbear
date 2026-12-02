@@ -68,7 +68,7 @@ import type {
 } from './adapters/types.ts';
 import { MODEL_LIST_TIMEOUT_MS, SessionNotFoundError, SessionUsageLimitError } from './adapters/types.ts';
 import type { UseResetOutcome } from './adapters/types.ts';
-import type { EventLog, ThreadRecord, ThreadStore, QueuedSend, SubagentRecord } from './store.ts';
+import type { EventLog, HeldMail, ThreadRecord, ThreadStore, QueuedSend, SubagentRecord } from './store.ts';
 import { cutOut } from './store.ts';
 
 // The presses a thread keeps for its agent to hear of (Runner.notePress).
@@ -134,7 +134,7 @@ import { networkPart, type NetworkPart } from './runner/network.ts';
 import { poolsPart, type PoolsPart } from './runner/pools.ts';
 import { handoversPart, type HandoversPart } from './runner/handovers.ts';
 import { movesPart, type MovesPart } from './runner/moves.ts';
-import type { ThreadMoving } from './moves.ts';
+import { movingFreezes, type ThreadMoving } from './moves.ts';
 import { stoppedWorkPart, type StoppedWorkPart } from './runner/stopped-work.ts';
 import { projectsHostPart, type ProjectsHostPart } from './runner/projects-host.ts';
 import { approvalsPart, settleDeclined, type ApprovalsPart, type SecretAnswer } from './runner/approvals.ts';
@@ -164,7 +164,7 @@ import { quietInboxPart, type QuietInboxPart } from './runner/quiet-inbox.ts';
 import { GUESS_CATCH_UP_MS, inboxGuessPart, turnVisualOrPinWhy, type InboxGuessPart } from './runner/inbox-guess.ts';
 import { nestedPart, type NestedPart } from './runner/nested.ts';
 import { ceilingPart, type CeilingPart } from './runner/ceiling.ts';
-import { mailPart, type MailPart } from './runner/mail.ts';
+import { HELD_MAIL_MAX, mailPart, type MailPart } from './runner/mail.ts';
 import { coldCompactPart, compactionResult, type ColdCompactPart, type Precompact } from './runner/cold-compact.ts';
 import { COPIED_REFUSAL, neutraliseCopied, realCopy } from './real-copy.ts';
 import type { YearTokenAnswer, YearTokenParams } from './year-token-maker.ts';
@@ -339,6 +339,11 @@ export type Turn = {
   // the notice back (saveInterruptedMessages).
   notice?: string;
   noticeCarrier?: string;
+  // The emails its message carried (heldMailFor), told again to a fresh
+  // session as the notice is, and put back on the record if that input
+  // goes unread.
+  mail?: HeldMail[];
+  mailCarrier?: string;
   // Opened by the runner for work the CLI started itself (a background
   // shell or async subagent finished, or a background subagent asked for
   // approval). There's no user.message.
@@ -636,6 +641,8 @@ export type Runtime = {
   inProgress: Map<string, InProgressItem>;
   pendingDeltas: Map<string, { type: DeltaType; text: string }>;
   deltaTimer?: TimerHandle;
+  // When deltas last went out (flushDeltas), for addDelta's leading edge.
+  deltaSentAt?: number;
   // What the folder's patches give the thread (patches.ts). Read again in
   // the background when the folder changes or PATCHES_TTL_MS has passed,
   // and a new summary goes out if anything differs, so a `convex dev` that
@@ -844,7 +851,10 @@ const ARCHIVE_NOTES: Record<ArchiveVerdict, string> = {
   notSure: 'Archived by you: not sure you needed to see this.',
 };
 
-const DELTA_INTERVAL_MS = 33; // at most ~30 delta flushes a second per thread
+// At most ~30 delta flushes a second per thread. Leading and trailing: a
+// delta after a quiet interval goes out at once (a reply's first word isn't
+// held back 33 ms), and the ones after it inside the interval wait for its end.
+const DELTA_INTERVAL_MS = 33;
 // An interrupted turn that the CLI hasn't ended by then is ended anyway, so
 // a CLI that never answers can't leave a thread stuck as running.
 const INTERRUPT_GRACE_MS = 10_000;
@@ -2762,7 +2772,7 @@ export class Runner {
       return rt.turn.turnId;
     }
     // Moving to another runner (runner/moves.ts): it waits, and goes with the thread.
-    if (rt.turn || rec.queue.length || this.draining || rt.editing || rt.moving || rt.holds?.size || (rec.interruptedMessages?.length && isAutomaticInput(msg))) {
+    if (rt.turn || rec.queue.length || this.draining || rt.editing || movingFreezes(rt.moving) || rt.holds?.size || (rec.interruptedMessages?.length && isAutomaticInput(msg))) {
       // Behind a running turn, or behind messages that couldn't start
       // earlier: they go first. On a draining runner a thread with no turn
       // is usually about to move across, and the message goes with it
@@ -3217,7 +3227,10 @@ export class Runner {
     // drop it), so it's as fresh as looking there.
     // A turn with a worktree step below waits there, so a look now would be
     // dropped: startSession looks for itself.
-    let forStart = !rt.session && rec.provider === 'claude' && this.offThread && !rec.worktreePending && !this.leavesRemovedWorktree(rec) ? await look() : undefined;
+    // Or the look taken when the new thread's page opened, while nothing it
+    // read has changed (runner/warm-start.ts, look-ahead.ts): checked here,
+    // so the message goes on without waiting.
+    let forStart = !rt.session && rec.provider === 'claude' && this.offThread && !rec.worktreePending && !this.leavesRemovedWorktree(rec) ? (this.patchTrust.takeAhead?.(rec.cwd, lookKinds(rec, true)) ?? (await look())) : undefined;
     // The folder or access changed while it looked: look again (a few
     // times at most, then startSession looks for itself, as before).
     for (let i = 0; forStart && forStart !== 'gone' && !looksCover(forStart, rec, true) && i < 3; i++) forStart = await look();
@@ -3274,9 +3287,9 @@ export class Runner {
     }
     const { notice, told } = this.noticeFor(st, Boolean(command));
     if (notice !== undefined) text = `${notice}\n\n${text}`;
-    // Emails the email watcher kept for this thread's next turn.
-    const mail = this.takeHeldMail(st);
-    if (mail) text = `${mail}\n\n${text}`;
+    // Emails the email watcher kept for this thread's next message.
+    const held = this.heldMailFor(st, Boolean(command));
+    if (held.mail) text = `${held.mail}\n\n${text}`;
     if (!rt.session) {
       const account = this.accounts.get(rec.accountId);
       if (!account) throw new Error(`Account ${rec.accountId} isn't available on this Mac.`);
@@ -3329,6 +3342,7 @@ export class Runner {
     const send = () => {
       this.sendWithInstructionsNews(st, { ...input, text, images });
       told(input.id ?? msg.turnId);
+      held.told(input.id ?? msg.turnId);
     };
     if (command) rt.session!.send({ ...input, text, images });
     else if (!this.compactFirst(st, msg, send)) send();
@@ -4537,7 +4551,7 @@ export class Runner {
     this.forgetFolders();
     // The folder's turn.end hooks, after a turn the agent finished itself
     // (not one the runner opened for a background task's approval).
-    if (outcome === 'completed' && finished && !finished.auto && !this.stopping) void this.runHooks(st, finished);
+    if (outcome === 'completed' && finished && !finished.auto && !this.stopping) void this.runHooks(st, finished).catch((e: unknown) => this.log.warn('turn.end hooks failed', { threadId: st.rec.id, error: String(e) }));
     // The turn may have changed what live state reads (comments resolved,
     // a handback): read it now rather than at the next poll. Through
     // rereadPatches, so a poll's read already going (which looked before
@@ -4842,6 +4856,9 @@ export class Runner {
             // too (Codex's review, 1 Dec 2026).
             const { notice, told } = this.noticeFor(st, Boolean(command), turn.notice);
             if (notice !== undefined) text = `${notice}\n\n${text}`;
+            // And the emails it carried, or ones still kept for it.
+            const held = this.heldMailFor(st, Boolean(command), turn.mail);
+            if (held.mail) text = `${held.mail}\n\n${text}`;
             // What it was told of presses went with the session that's gone:
             // a new one hears all it was told, the old one going on only this
             // turn's (Codex's second look).
@@ -4871,6 +4888,7 @@ export class Runner {
             if (command) rt.session!.send({ ...input, text, images });
             else this.sendWithVaultNews(st, { ...input, text, images }, (m) => rt.session!.send(m));
             told(input.id ?? turn.turnId);
+            held.told(input.id ?? turn.turnId);
             // Messages sent into the turn before the CLI went go again, in
             // order, matched to their ids when the counts agree.
             if (msgs.length === turn.messages.length) {
@@ -5177,6 +5195,10 @@ export class Runner {
       // What approving a plan goes back to.
       if (params.permissionMode === 'plan') rec.modeBeforePlan = rec.permissionMode;
       else delete rec.modeBeforePlan;
+      // Raised: what it said before is still words written with less (the
+      // librarian's looks hold what they write to them; projects.ts, Brief
+      // ceilings). Plan first's approval of a plan isn't this (approvals.ts).
+      if (wasMode && raises(params.permissionMode, wasMode)) rec.lowestMode = lowerMode(rec.lowestMode ?? wasMode, wasMode);
       rec.permissionMode = params.permissionMode;
       // The turn counts as having had the most access it was given: a
       // Claude CLI takes a raise now, and a lowered Codex turn carries on
@@ -5401,6 +5423,11 @@ export class Runner {
     }
     rt.approvals.clear();
     for (const r of [...(rt.reviews?.values() ?? [])]) r.cancel({ decision: 'expired', message: 'The thread was deleted.' });
+    // Its turn never ends now (the CLI's result goes nowhere): an edit
+    // waiting for it to end is let go, and finds the thread gone.
+    const waiters = rt.turnEndWaiters ?? [];
+    rt.turnEndWaiters = undefined;
+    for (const w of waiters) w();
     const session = dropped.ok ? dropped.out.forgot : undefined;
     const ended = session?.end({ hard: true }).catch((e: unknown) => this.log.warn('stopping a deleted thread failed', { threadId, error: String(e) }));
     this.archiveNative(st, ended ?? rt.closing);
@@ -5709,7 +5736,16 @@ export class Runner {
       turn.notice = turn.noticeCarrier = undefined;
       this.markDirty(st);
     };
+    // The emails kept for it, the same (runner/mail.ts).
+    const remail = () => {
+      if (!turn.mail?.length) return;
+      const kept = rec.heldMail ?? [];
+      rec.heldMail = [...turn.mail.filter((m) => !kept.some((k) => k.text === m.text && k.at === m.at)), ...kept].slice(-HELD_MAIL_MAX);
+      turn.mail = turn.mailCarrier = undefined;
+      this.markDirty(st);
+    };
     if (turn.noticeCarrier !== undefined && unreceived.has(turn.noticeCarrier)) renotice();
+    if (turn.mailCarrier !== undefined && unreceived.has(turn.mailCarrier)) remail();
     const usage = result?.own ? undefined : result?.usage;
     const zero = usage?.inputTokens === 0 && usage.outputTokens === 0 &&
       !Object.values(usage).some(n => typeof n === 'number' && n > 0);
@@ -5723,6 +5759,7 @@ export class Runner {
       const e = this.store.log(rec.id).read(seq, seq)[0];
       if (e?.type !== 'user.message' || this.commandPlan(st, e.text) || cutOut(rec, seq)) continue;
       if (id === turn.noticeCarrier) renotice();
+      if (id === turn.mailCarrier) remail();
       if (fromMike(e.text, e)) ids.add(seq);
       else if (id !== turn.turnId && !isAutomaticInput(e) && !turn.requeuedMessages?.has(id)) {
         // A peer's instruction is just as current as the user's. The CLI
@@ -5928,7 +5965,7 @@ export class Runner {
   // Starts the next queued message if nothing is running. Returns true if
   // one started. One that can't be written (disk full) stays at the front.
   kickQueue(st: ThreadState): boolean {
-    if (this.stopping || st.rt.editing || st.rt.moving || st.rt.holds?.size) return false;
+    if (this.stopping || st.rt.editing || movingFreezes(st.rt.moving) || st.rt.holds?.size) return false;
     // A paused, stopping or turned-off coordinator (or its helper) keeps
     // its queue: popping a message only to fail it at dispatch lost helper
     // reports on a pause or handover (Gemini's review, 26 Nov 2026). Resume
@@ -6020,6 +6057,11 @@ export class Runner {
   // A schedule's ceiling (set by main.ts from the scheduler), for a reminder
   // queued before ceilings (runner/ceiling.ts, legacyCeiling).
   scheduleCeiling?: (scheduleId: string) => PermissionMode | undefined;
+
+  // The saved mode of a thread a draining runner still has (set by main.ts
+  // from the peers), for a thread it asks to have started here
+  // (runner/new-threads.ts checkCreator).
+  modeElsewhere?: (threadId: string) => PermissionMode | undefined;
 
   // Whether a schedule has been deleted (set by main.ts from the scheduler).
   // Its reminders still queued are dropped before any turn starts, however
@@ -6140,10 +6182,13 @@ export class Runner {
     const pending = rt.pendingDeltas.get(d.itemId);
     if (pending) pending.text += d.text;
     else rt.pendingDeltas.set(d.itemId, { type: d.type, text: d.text });
-    rt.deltaTimer ??= this.clock.setTimeout(() => {
+    if (rt.deltaTimer) return;
+    const since = rt.deltaSentAt === undefined ? Infinity : this.clock.now() - rt.deltaSentAt;
+    if (since >= DELTA_INTERVAL_MS || since < 0) return this.flushDeltas(st);
+    rt.deltaTimer = this.clock.setTimeout(() => {
       rt.deltaTimer = undefined;
       this.flushDeltas(st);
-    }, DELTA_INTERVAL_MS);
+    }, DELTA_INTERVAL_MS - since);
   }
 
   // Sends coalesced deltas. Transient events carry the seq of the last
@@ -6155,11 +6200,15 @@ export class Runner {
     if (rt.pendingDeltas.size === 0) return;
     const seq = this.store.log(rec.id).lastSeq;
     const ts = this.isoNow();
-    for (const [itemId, d] of rt.pendingDeltas) {
+    // Taken before they go: a listener that came back in here (addDelta
+    // sends at once now) would send them again.
+    const pending = [...rt.pendingDeltas];
+    rt.pendingDeltas.clear();
+    rt.deltaSentAt = this.clock.now();
+    for (const [itemId, d] of pending) {
       const event = { seq, ts, threadId: rec.id, ...(rt.turn ? { turnId: rt.turn.turnId } : {}), type: d.type, itemId, text: d.text } as AnyEvent;
       if (!rec.coordinatorHelperFor) this.notify({ method: 'thread.event', params: { threadId: rec.id, event } });
     }
-    rt.pendingDeltas.clear();
   }
 
   // --------------------------------------------------------------- helpers
@@ -6848,7 +6897,7 @@ export class Runner {
     const fresh = ids.filter((id) => !told?.includes(id));
     rec.projectsTold = ids;
     if (!fresh.length) return undefined;
-    return told === undefined ? this.projects.brief(rec) : this.projects.joinedLines(fresh);
+    return told === undefined ? this.projects.brief(rec) : this.projects.joinedLines(fresh, rec);
   }
 
   // The vault role a thread's session gets and the projects its memory

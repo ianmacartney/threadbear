@@ -1,5 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { tmpDir } from '../helpers/tmp.ts';
 import { ProjectTaskStore, taskMethods, type ProjectTask, type TasksSource } from '../../src/project-tasks-store.ts';
 import { taskLines } from '../../src/threadbear-mcp.ts';
@@ -204,6 +206,212 @@ test('a write that lost to a change elsewhere takes that change', async () => {
   await settle();
   assert.equal(store.get(t.id)?.title, 'Phone edit');
   assert.equal(cx.rows.get(t.id)?.title, 'Phone edit');
+  store.stop();
+});
+
+// A put held until let go, so a change can land while it's on its way.
+function slowly(cx: ReturnType<typeof fakeConvex>) {
+  let gate: Promise<void> | undefined;
+  let go = () => {};
+  const source: TasksSource = {
+    ...cx.source,
+    post: async (...args) => {
+      if (gate) await gate;
+      return cx.source.post(...args);
+    },
+  };
+  return { source, hold: () => (gate = new Promise((r) => (go = () => { gate = undefined; r(); }))), go: () => go() };
+}
+
+test('a second change made while the first is on its way to Convex is kept, not lost as a conflict', async () => {
+  const cx = fakeConvex();
+  const slow = slowly(cx);
+  const { store } = make({ source: () => slow.source });
+  store.start();
+  await settle();
+  const t = store.create({ projectId: 'p1', title: 'Ship it', by: 'agent' });
+  await settle();
+  assert.equal(cx.rows.get(t.id)?.rev, 1);
+  slow.hold();
+  store.update(t.id, { state: 'doing' });
+  void store.flush();
+  await settle();
+  // Ticked off while the first change is still on its way.
+  store.update(t.id, { state: 'done' });
+  slow.go();
+  await settle();
+  await store.flush();
+  await settle();
+  assert.equal(cx.rows.get(t.id)?.state, 'done', 'Convex has the second change');
+  assert.equal(store.get(t.id)?.state, 'done', 'the second change is still here');
+  store.stop();
+});
+
+test('a change made during the first upload to Convex is sent after it, not dropped', async () => {
+  const home = tmpDir();
+  const offline = make({ home });
+  const early = offline.store.create({ projectId: 'p1', title: 'Made before sync', by: 'agent' });
+  const cx = fakeConvex();
+  const slow = slowly(cx);
+  slow.hold();
+  const { store } = make({ home, source: () => slow.source });
+  store.start();
+  await settle();
+  store.update(early.id, { state: 'doing' });
+  slow.go();
+  await settle();
+  await store.flush();
+  await settle();
+  assert.equal(cx.rows.get(early.id)?.state, 'doing', 'Convex has the change');
+  assert.equal(store.get(early.id)?.state, 'doing', 'the change is still here');
+  store.stop();
+});
+
+test("after the first upload a task is at Convex's rev, so a change before Convex's list arrives goes through", async () => {
+  const home = tmpDir();
+  const offline = make({ home });
+  const t = offline.store.create({ projectId: 'p1', title: 'Made before sync', by: 'agent' });
+  offline.store.update(t.id, { state: 'doing' });
+  assert.equal(offline.store.get(t.id)?.rev, 2);
+  const cx = fakeConvex();
+  // Convex's list never comes, as before the first one lands.
+  const quiet: TasksSource = { ...cx.source, subscribe: () => () => {} };
+  const { store } = make({ home, source: () => quiet });
+  store.start();
+  await settle();
+  assert.equal(cx.rows.get(t.id)?.rev, 1);
+  assert.equal(store.get(t.id)?.rev, 1, "Convex's rev");
+  store.update(t.id, { state: 'done' });
+  await settle();
+  await store.flush();
+  assert.equal(cx.rows.get(t.id)?.state, 'done', 'the change went through');
+  store.stop();
+});
+
+test('a first upload that failed part way, retried, keeps a change made between', async () => {
+  const home = tmpDir();
+  const offline = make({ home });
+  const ids = Array.from({ length: 51 }, (_, i) => offline.store.create({ projectId: 'p1', title: `Task ${i}`, by: 'agent' }).id);
+  const cx = fakeConvex();
+  let calls = 0;
+  let changeMeanwhile = () => {};
+  const flaky: TasksSource = {
+    ...cx.source,
+    post: async (...args) => {
+      calls++;
+      if (calls === 2) {
+        changeMeanwhile();
+        throw new Error('offline');
+      }
+      return cx.source.post(...args);
+    },
+  };
+  const { store } = make({ home, source: () => flaky });
+  changeMeanwhile = () => void store.update(ids[0]!, { state: 'doing' });
+  store.start();
+  await settle();
+  assert.equal(cx.rows.get(ids[0]!)?.state, 'todo', 'up in the first part');
+  assert.equal(cx.rows.has(ids[50]!), false, 'the second part failed');
+  // The 30-second tick tries again.
+  (store as unknown as { connect(): void }).connect();
+  await settle();
+  await store.flush();
+  await settle();
+  assert.equal(cx.rows.get(ids[50]!)?.title, 'Task 50');
+  assert.equal(cx.rows.get(ids[0]!)?.state, 'doing', 'the change made between went up');
+  assert.equal(store.get(ids[0]!)?.state, 'doing');
+  store.stop();
+});
+
+test('a first upload that failed part way keeps a change made before a restart and the retry', async () => {
+  const home = tmpDir();
+  const offline = make({ home });
+  const ids = Array.from({ length: 51 }, (_, i) => offline.store.create({ projectId: 'p1', title: `Task ${i}`, by: 'agent' }).id);
+  const cx = fakeConvex();
+  let calls = 0;
+  const flaky: TasksSource = {
+    ...cx.source,
+    post: async (...args) => {
+      if (++calls === 2) throw new Error('offline');
+      return cx.source.post(...args);
+    },
+  };
+  const first = make({ home, source: () => flaky });
+  first.store.start();
+  await settle();
+  assert.equal(cx.rows.has(ids[50]!), false, 'the second part failed');
+  first.store.update(ids[0]!, { state: 'doing' });
+  first.store.stop();
+  // A restart, then the retry.
+  const again = make({ home, source: () => cx.source });
+  again.store.start();
+  await settle();
+  await again.store.flush();
+  await settle();
+  assert.equal(cx.rows.get(ids[50]!)?.title, 'Task 50');
+  assert.equal(cx.rows.get(ids[0]!)?.state, 'doing', 'the change made before the restart went up');
+  assert.equal(again.store.get(ids[0]!)?.state, 'doing');
+  again.store.stop();
+});
+
+test('two first uploads at once (the tick came round) are one', async () => {
+  const home = tmpDir();
+  const offline = make({ home });
+  offline.store.create({ projectId: 'p1', title: 'Made before sync', by: 'agent' });
+  const cx = fakeConvex();
+  const slow = slowly(cx);
+  slow.hold();
+  const { store } = make({ home, source: () => slow.source });
+  store.start();
+  (store as unknown as { connect(): void }).connect();
+  await settle();
+  slow.go();
+  await settle();
+  assert.equal(cx.calls.filter((c) => c.adopt).length, 1);
+  store.stop();
+});
+
+test("a task edited before the first upload, with no pending mark, is adopted, so it never overwrites Convex's copy", async () => {
+  const home = tmpDir();
+  const offline = make({ home });
+  const t = offline.store.create({ projectId: 'p1', title: 'Shared', by: 'agent' });
+  // A tasks.json from before pending was kept: the task, no mark.
+  const file = path.join(home, 'tasks.json');
+  const json = JSON.parse(fs.readFileSync(file, 'utf8'));
+  fs.writeFileSync(file, JSON.stringify({ ...json, pending: [] }));
+  const cx = fakeConvex();
+  // Another copy of the data dir put it up already, at the same rev.
+  cx.rows.set(t.id, { ...t, title: 'Convex copy', rev: 1 });
+  const before = make({ home });
+  before.store.update(t.id, { title: 'Local edit' });
+  const { store } = make({ home, source: () => cx.source });
+  store.start();
+  await settle();
+  await store.flush();
+  assert.equal(cx.rows.get(t.id)?.title, 'Convex copy', 'adopting never overwrites');
+  store.stop();
+});
+
+test("a change made while the first upload is on its way never overwrites a copy Convex had", async () => {
+  const home = tmpDir();
+  const offline = make({ home });
+  const t = offline.store.create({ projectId: 'p1', title: 'Shared', by: 'agent' });
+  const file = path.join(home, 'tasks.json');
+  const json = JSON.parse(fs.readFileSync(file, 'utf8'));
+  fs.writeFileSync(file, JSON.stringify({ ...json, pending: [] }));
+  const cx = fakeConvex();
+  cx.rows.set(t.id, { ...t, title: 'Convex copy', rev: 1 });
+  const slow = slowly(cx);
+  slow.hold();
+  const { store } = make({ home, source: () => slow.source });
+  store.start();
+  await settle();
+  store.update(t.id, { title: 'Local edit' });
+  slow.go();
+  await settle();
+  await store.flush();
+  assert.equal(cx.rows.get(t.id)?.title, 'Convex copy', 'adopting never overwrites');
+  assert.equal(store.get(t.id)?.title, 'Convex copy');
   store.stop();
 });
 

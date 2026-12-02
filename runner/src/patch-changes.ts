@@ -15,8 +15,7 @@
 // diff comes from git only when its bytes hash to what was trusted, and the
 // new side only when the file still hashes to what the ask is for, so the
 // lines shown are the lines that Trust would let run.
-import crypto from 'node:crypto';
-import fs from 'node:fs';
+import fs, { digestOf } from './trusted-fs.ts';
 import path from 'node:path';
 import { atomicWriteFileSync } from './fsutil.ts';
 import { untrustedGit } from './safe-git.ts';
@@ -320,7 +319,7 @@ async function blob(git: Git, rev: string, rel: string): Promise<Buffer | undefi
 }
 
 function sha(b: Buffer): string {
-  return crypto.createHash('sha256').update(b).digest('hex');
+  return digestOf('sha256', b);
 }
 
 // A short line diff: changed lines with `-`/`+`, a line of context either

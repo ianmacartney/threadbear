@@ -6,6 +6,7 @@ import type { Logger } from './log.ts';
 import type { Runner } from './runner.ts';
 import type { PermissionMode } from './protocol.ts';
 import { ceilingMode } from './access.ts';
+import { atomicWriteFileSync } from './fsutil.ts';
 
 // Telling a thread when the Mac app has restarted onto a new build
 // (docs/protocol/updates.md, "App restarts"). An agent that changed the app asks
@@ -347,8 +348,8 @@ export class AppRestarts {
   }
 
   private write(state: SavedState): void {
-    const file = appRestartsPath(this.deps.home);
-    fs.writeFileSync(`${file}.tmp`, JSON.stringify(state, null, 2));
-    fs.renameSync(`${file}.tmp`, file);
+    // fsync'd, and a temp name of its own (a draining runner and the new
+    // one write this file): a panic or a shared .tmp lost waiters' wakes.
+    atomicWriteFileSync(appRestartsPath(this.deps.home), JSON.stringify(state, null, 2));
   }
 }

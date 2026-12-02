@@ -341,7 +341,11 @@ too).
    session from before this, and every Codex thread), the runner reverses
    the `edit.diff` events after the message itself, newest first
    (`how: "diffs"`); a file that has changed since in a way the diff
-   doesn't fit is left alone and listed in `failed` with the reason.
+   doesn't fit is left alone and listed in `failed` with the reason, as is
+   one reached through a link (any in the thread's folder; outside it, one
+   a person or agent made), a hard link, a named pipe, one over 16 MB, and
+   anything in Threadbear's own folder. Diffs that came with a moved thread
+   (`moved: true`, or before its "Moved from" note) are never undone.
    Changes made by shell commands are never undone.
 5. **Records it.** A `thread.rewound` event (`fromSeq` = `seq`, `toSeq`
    its own seq - 1, `files`), then the edited text starts a new turn as a
@@ -929,7 +933,7 @@ own secret questions were declined (Codex approvals). Now:
   and calls `phone:secret { token, threadId, approvalId, sealed?: { epk,
   nonce, box }, decline?: true }` (backend API 35), which queues a
   `respond` command with `{ approvalId, decision: "answered" | "deny",
-  sealed? }`. The runner opens it; `sync:finishCommand` drops `sealed`
+  secret: true, sealed? }`. The runner opens it; `sync:finishCommand` drops `sealed`
   from the row whether or not that worked. A runner only puts a secret on
   the row for a backend of 35 or later (an older one's schema would refuse
   the write). A phone from before API 35 draws a card it doesn't know as

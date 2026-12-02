@@ -17,7 +17,8 @@
 // packages stay as they are. When git can't say what it tracks (it fails,
 // or the folder isn't a git checkout but has a node_modules), patch trust
 // can't tell an installed package from a shipped one, so it fails closed.
-import fs from 'node:fs';
+import fs from './trusted-fs.ts';
+import type { Dirent } from 'node:fs';
 import { isBuiltin } from 'node:module';
 import path from 'node:path';
 import { untrustedGitSync } from './safe-git.ts';
@@ -176,7 +177,7 @@ export function linkedPackages(fromDir: string, top: string, reads?: Reads): str
     }
     if (real !== undefined && inside(real, top) && !inNodeModules(path.relative(top, real))) out.add(real);
   };
-  const links = (dir: string): fs.Dirent[] => {
+  const links = (dir: string): Dirent[] => {
     try {
       return fs.readdirSync(dir, { withFileTypes: true });
     } catch {
@@ -212,7 +213,7 @@ export function packageFiles(root: string, limit: number): { files: string[] } |
   const queue = [root];
   while (queue.length) {
     const dir = queue.shift()!;
-    let entries: fs.Dirent[];
+    let entries: Dirent[];
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
     } catch {

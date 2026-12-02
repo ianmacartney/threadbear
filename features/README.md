@@ -111,6 +111,24 @@ there stick to `dev-app.sh`'s automation commands.
   temp folder is on Tinker Desk's external SSD, and Chromium's helpers run from
   there asked macOS for that disk on every new build, with nobody at the screen
   to answer (19 Nov).
+- **Locked screen:** before trusting a `@real-screen` failure on Tinker Desk,
+  check `ioreg -n Root -d1 | grep CGSSessionScreenIsLocked`. If it says `Yes`,
+  real-screen specs can't run and only Mike can unlock the session.
+- **Stuck Command key:** Tinker Desk's session can be left with Command held
+  (`CGEventSource.flagsState(.combinedSessionState)` includes `0x100000`).
+  CGEvents built with a `nil` source inherit it, turning plain wheel notches
+  into zooms. Clear it with a Command `keyUp` (virtual key `0x37`/`0x36`)
+  posted via `desk`; `tools/post-wheel.swift` and `tb_canvas_debug_wheel` set
+  flags explicitly, though other tools (`realdrag`, typing) may not.
+- **Stale BetterDisplay overlays:** after a display mode change, BetterDisplay
+  can leave overlays sized for the old display (e.g. 1600x1000 on a 1920x1080
+  screen). `tools/window-at.swift` lets a BetterDisplay overlay inside a
+  display through only with AX proof that input reaches the window beneath it.
+- **Synthetic NSEvents vs real HID wheel events:** synthetic `NSEvent`s handed
+  straight to a `WKWebView` can scroll fine in a harness even when the real bug
+  exists. Exercise the real path with `tools/post-wheel.swift` (HID events) or
+  the real app's `canvasWheel`, and spin the wheel *down* (negative notches)
+  since pages open at the top.
 
 `tools/idle-perf.ts` measures the app process's CPU time and wakeups on Tinker
 Desk, without polling the app during the interval. GPUI builds with the thread

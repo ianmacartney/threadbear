@@ -15,7 +15,7 @@ import { commandSha256 } from '../../src/patch-action-binding.ts';
 import { checkCardProblem, checkDigest, checkReach, liveCommandProblem, patchHash, PatchTrust } from '../../src/patch-trust.ts';
 import { actionRunProblem, applyLive, loadPatchSet, readPatchModule, runCommand, verifiedActionCommand, type LiveContext } from '../../src/patches.ts';
 import { prepareCheckSpawn, runCheck } from '../../src/schedule-check.ts';
-import { inspectPathEntry, isCompiledExecutable, isStandardRuntimeBinary, sanitizeExecutionPath } from '../../src/script-trust.ts';
+import { inspectPathEntry, isCompiledExecutable, isStandardRuntimeBinary, sanitizeExecutionPath, unsafeStatReason } from '../../src/script-trust.ts';
 import { verifiedUrl } from '../../src/verified-imports.ts';
 
 const git = (cwd: string, ...args: string[]) =>
@@ -820,33 +820,20 @@ test('R3 regressions: Object.prototype.command accessor TOCTOU, indirect Functio
   assert.ok(claudeCommands(fmSeqRepo, os.homedir(), { grants: true })?.incomplete, 'sequence-head `- env:` with relative PATH must fail closed');
 });
 
-test('209: only GitHub-hosted CI gets the tool cache permission exception', { skip: IS_WINDOWS }, (t) => {
-  const top = tmpDir();
-  const stat = fs.statSync(top);
+// Patch trust stats folders through its own copy of node:fs (trusted-fs.ts)
+// and reads CI's settings from the environment as it was before any patch
+// ran (startup-env.ts), so both are handed to unsafeStatReason directly.
+test('209: only GitHub-hosted CI gets the tool cache permission exception', { skip: IS_WINDOWS }, () => {
+  const stat = fs.statSync(tmpDir());
   stat.mode |= 0o002;
   const localDirs = ['/usr/local/bin', '/usr/local/.ghcup/bin'];
   const toolCache = '/opt/pipx_bin';
-  const writableDirs = new Set<fs.PathLike>([...localDirs, toolCache]);
-  const statSync = fs.statSync;
-  t.mock.method(fs, 'statSync', (name: fs.PathLike) => writableDirs.has(name) ? stat : statSync(name));
-  const env = { CI: 'true', GITHUB_ACTIONS: 'true', RUNNER_ENVIRONMENT: 'self-hosted' };
-  const saved = Object.keys(env).map((key) => [key, process.env[key]] as const);
-  t.after(() => {
-    for (const [key, value] of saved) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  });
-  Object.assign(process.env, env);
-  assert.ok(!inspectPathEntry(toolCache, { top }).ok, 'self-hosted tools must meet normal permissions');
+  const env: Record<string, string> = { CI: 'true', GITHUB_ACTIONS: 'true', RUNNER_ENVIRONMENT: 'self-hosted' };
+  assert.ok(unsafeStatReason(stat, toolCache, env), 'self-hosted tools must meet normal permissions');
 
-  process.env.RUNNER_ENVIRONMENT = 'github-hosted';
-  assert.ok(inspectPathEntry(toolCache, { top }).ok, 'the hosted tool cache retains its exception');
-  for (const dir of localDirs) {
-    const result = inspectPathEntry(dir, { top });
-    assert.ok(!result.ok, dir);
-    assert.match(result.reason, /world-writable path/);
-  }
+  env.RUNNER_ENVIRONMENT = 'github-hosted';
+  assert.equal(unsafeStatReason(stat, toolCache, env), undefined, 'the hosted tool cache retains its exception');
+  for (const dir of localDirs) assert.match(unsafeStatReason(stat, dir, env) ?? '', /world-writable path/, dir);
 });
 
 test('209: an unknown write stays unverified when the check runs a user script', { skip: IS_WINDOWS }, () => {

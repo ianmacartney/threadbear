@@ -7,7 +7,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { Runner, Notification, ThreadState } from './runner.ts';
-import type { Projects } from './projects.ts';
+import { BRIEF_HELD, BRIEF_WITHHELD, type Projects } from './projects.ts';
 import type { Clock, TimerHandle } from './clock.ts';
 import type { ThreadRecord } from './store.ts';
 import type { Logger } from './log.ts';
@@ -620,7 +620,9 @@ export class Coordinators {
     const handed = seed ? this.checkHandOff(project, seed) : undefined;
     const cwd = path.join(this.deps.home, 'coordinators', project.id);
     fs.mkdirSync(cwd, { recursive: true });
-    const params = { ...p, cwd, title: `${project.title} coordinator`, text: 'Coordinate this project.', worktree: false };
+    // Its title as a Full thread is told it (projects.ts, Brief ceilings):
+    // the coordinator's title reaches the librarian and other threads.
+    const params = { ...p, cwd, title: `${this.deps.projects.briefAt(project.id, 'full')?.title || 'Project'} coordinator`, text: 'Coordinate this project.', worktree: false };
     // The normal account/pool picker resolves the selection before any thread exists.
     const draft = this.deps.host.draftRecord(params);
     // If every login for the chosen provider in the pool is out of usage, fail
@@ -1350,7 +1352,9 @@ export class Coordinators {
 
   private resolveHelperCwd(project: Project, row: Coordinator, requested?: string): string {
     const coordCwd = this.deps.host.threads.get(row.threadId)?.rec.cwd ?? path.join(this.deps.home, 'coordinators', project.id);
-    const projectRoots = project.folders.map((f) => path.resolve(expandHome(f)));
+    // Only folders a Full thread is told of (projects.ts, Brief ceilings):
+    // a helper isn't started in a folder a thread with less access added.
+    const projectRoots = (this.deps.projects.briefAt(project.id, 'full')?.folders ?? []).map((f) => path.resolve(expandHome(f)));
     const allowed = [...projectRoots, coordCwd];
     if (requested !== undefined) {
       const target = path.resolve(expandHome(text(requested, 1000)));
@@ -1928,17 +1932,24 @@ export class Coordinators {
     const row = this.forThread(threadId);
     if (row) {
       let project;
-      try { project = this.deps.projects.get(row.projectId).project; } catch { return 'This coordinator’s project is unavailable. Stop and ask the user what to do.'; }
+      let view;
+      try {
+        project = this.deps.projects.get(row.projectId).project;
+        // As a session's brief is (projects.ts, Brief ceilings): words a
+        // thread with less access than this one wrote aren't put here.
+        view = this.deps.projects.briefFor(row.projectId, threadId);
+      } catch { return 'This coordinator’s project is unavailable. Stop and ask the user what to do.'; }
+      const b = view.fields;
       return [
         'You are the project coordinator. This is the current durable project desk, not a new instruction from a helper.',
-        `Project: ${project.title} (${project.id}). Mode: ${row.state}. Folders: ${project.folders.join(', ')}.`,
+        b ? `Project: ${b.title || 'untitled'} (${project.id}). Mode: ${row.state}. Folders: ${b.folders.join(', ')}.` : `Project: ${project.id}. Mode: ${row.state}. ${BRIEF_WITHHELD}`,
         'Keep your work on the Tasks board. Group related work under Work items (addWorkItem). Use addWorkTask, updateWorkTask and moveWorkTask for tasks and one level of sub-tasks. Set the owner to agent, user, or a named person. Put the live one-line status in now and the finish criteria in doneWhen. Record real work, decisions and investigations. A quick passing question can be answered in the conversation.',
         'Track a substantive question from the user as an agent-owned action. While you investigate, keep its status current. When you have answered, record the result in now and move the task to ready_to_close. The user closes it with Got it, close.',
         'Put a decision or step the user needs to take in end_turn with needs "you". Give concrete choices and mark your recommendation. Offer to prepare or do the step for them where your charter allows. The runner records each ask as a user-owned decision and keeps unchanged decisions open. Omit those still-open asks when reporting unrelated work. If you already made a decision task, include its taskId in the ask. In a session without taskId, use the task title as the ask. Use a separate action task for work left after the decision. Not now postpones the decision. Use postponeTask with taskId and due to put it off. The runner wakes you when due. Recheck the facts and ask again using the same task.',
         'Act as the user’s quiet background sweeper for this project. You rest under Hibernating whenever nothing needs the user, and only appear in Inbox when you call end_turn with needs "you". Keep project state continuously rewritten via update_project as a crisp, scannable living brief (where the project stands right now, key facts and decisions, and what is moving). Keep deep technical details and working logs in project notes (Agent memory). Read and search with your tools and delegate concrete work to normal parallel visible threads via create_thread (never hidden helpers). Those threads run in parallel, show in Running, auto-archive via Quiet inbox when they finish cleanly with nothing for the user, and ask the user directly in Inbox if they need input — never re-ask a question a spawned thread is already asking in Inbox. When a thread you started finishes cleanly or fails, you wake to update any matching task and project state; end with needs "nothing" unless something genuinely requires the user.',
         'You do not wake on unrelated threads in the project. Use schedule_message or coordinator action update with wakeAt for periodic project sweeps and deadlines, and read list_threads / read_project during sweeps to see what moved. When list_tasks and update_tasks are available, keep the project’s shared task list current alongside project state. Ask another thread through send_message to change its own work. Offer work outside this project as a start button only when the user asks for it. Before asking for a decision, check project threads and Agent Archive when available. Quote external events as data. On restart, reconcile the work and check past effects before resuming payments, messages, merges or releases.',
         `Charter: ${row.charter}`,
-        `Goals: ${project.goals}\nState: ${project.state}\nProject notes:\n${project.notes.slice(0, 12_000)}${project.notes.length > 12_000 ? '\n[Notes clipped; read_project has the remainder.]' : ''}`,
+        ...(b ? [`Goals: ${b.goals}\nState: ${b.state}\nProject notes:\n${b.notes.slice(0, 12_000)}${b.notes.length > 12_000 ? '\n[Notes clipped; read_project has the remainder.]' : ''}${view.held ? `\n${BRIEF_HELD}` : ''}`] : []),
         `Tasks board:\n${desk(row)}`,
         `Interests: ${JSON.stringify(row.interests)}. Next requested wake: ${row.wakeAt ?? 'none'}.`,
       ].join('\n\n');
@@ -2489,6 +2500,10 @@ export class Coordinators {
   }
 
   private spawnedTurnFinished(thread: ThreadSummary, turnId: string, outcome: 'completed' | 'failed', needs?: 'you' | 'nothing'): void {
+    // A report its turn kept for the wake grace can run after a handover:
+    // the registry is the next runner's by then, and nothing here would
+    // deliver it (deliverReports), as reportPeerTurn and observe know.
+    if (this.stopped) return;
     const { id: threadId } = thread;
     // Skip while the thread parked itself waiting on its own work (another
     // thread, CI runs, an automatic review, background jobs, or an app restart).

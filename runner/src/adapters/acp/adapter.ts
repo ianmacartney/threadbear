@@ -868,6 +868,9 @@ export class AcpSession implements AgentSession {
       throw e;
     }
     if (this.state !== 'starting') return;
+    // JSON-RPC lets an answer be null (an agent whose session/load returns
+    // nothing): read as {} like every other ACP answer here.
+    res ??= {} as SessionResult;
     this.sessionId = this.sessionId ?? res.sessionId;
     if (typeof this.sessionId !== 'string' || !this.sessionId) throw new Error(`${name} started a session without an id`);
     this.noteOptions(res);

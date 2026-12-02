@@ -10,7 +10,7 @@
 // auto classifier would say, and what it writes isn't trusted: Mike trusts
 // it in Patches. On Full access nothing changes, as the agent could run
 // anything there already.
-import fs from 'node:fs';
+import fs from './trusted-fs.ts';
 import os from 'node:os';
 import path from 'node:path';
 import { IS_WINDOWS } from './platform.ts';

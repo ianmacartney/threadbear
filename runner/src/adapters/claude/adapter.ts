@@ -488,7 +488,7 @@ class ClaudeSession implements AgentSession {
     this.sink = sink;
     this.deps = deps;
     this.mode = opts.permissionMode;
-    this.normalizer = new ClaudeNormalizer(fileContext(opts.cwd, opts.mediaDir, opts.blobsDir));
+    this.normalizer = new ClaudeNormalizer(fileContext(opts.cwd, opts.mediaDir, opts.blobsDir, undefined, opts.account.configDir));
     this.exitPromise = new Promise((r) => (this.resolveExit = r));
   }
 
@@ -902,7 +902,19 @@ class ClaudeSession implements AgentSession {
         }
         this.noteLifecycle(msg as Record<string, unknown>);
         this.noteCalls(msg as Record<string, unknown>);
-        for (let out of this.normalizer.handle(msg as Record<string, unknown>)) {
+        // One frame the normaliser can't read (a tool input of a shape it
+        // didn't expect) is left out, as Codex's and ACP's readers do, rather
+        // than closing the CLI and failing the turn. Not a result: the turn
+        // has to end.
+        let outs: ReturnType<ClaudeNormalizer['handle']>;
+        try {
+          outs = this.normalizer.handle(msg as Record<string, unknown>);
+        } catch (e) {
+          if ((msg as { type?: string }).type === 'result') throw e;
+          this.deps.log.warn('claude message left out: it could not be read', { threadId: this.opts.threadId, type: String((msg as { type?: unknown }).type), error: e instanceof Error ? e.message : String(e) });
+          continue;
+        }
+        for (let out of outs) {
           // The mode the call went through on, recorded at the call.
           if (out.kind === 'wrote') {
             const mode = this.writeModes.get(out.itemId);

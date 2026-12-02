@@ -234,6 +234,9 @@ export type ThreadRecord = {
   // "Plan first": the mode approving the plan goes back to, and the plan
   // waiting for Mike (its plan.proposed itemId).
   modeBeforePlan?: PermissionMode;
+  // The least access it has been raised from (threads.update), if ever: its
+  // earlier words are still that thread's (librarian.ts look).
+  lowestMode?: PermissionMode;
   openPlan?: string;
   status: ThreadStatus;
   createdAt: string;
