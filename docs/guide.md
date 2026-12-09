@@ -115,6 +115,25 @@ ones opened. It also matches a few search words the librarian gives each
 thread, so "dentist" finds a thread called "Wisdom tooth meeting location".
 The x clears it.
 
+When someone on GitHub asks you to review a pull request, it shows in a
+Review requests section above the Inbox, in the desktop app. Each row
+has the PR's title, its repo, number and author, and how long it has waited
+since the review was requested ("2h", "3d"). The longest wait is at the top,
+and a wait of two days or more is orange. Click a row to open the PR, using your
+usual PR link setting. The list comes from your `gh` login and is read again every three
+minutes. A PR leaves the list once you review it or the request is
+withdrawn.
+
+Under it, Your reviewed PRs lists your own open pull requests that someone
+has reviewed. The second line says "Changes requested by ian", "Approved by
+ann" or "Comments from bob", and the time is how long ago that review came.
+A pencil marks a PR to fix and a merge arrow one to merge. A PR leaves this
+list when it merges or closes, or when you ask the same reviewer to look
+again. Reviews by bots don't count.
+
+Each section folds from its heading, is hidden when it has no PRs, and is
+hidden while you search.
+
 ### What a row tells you
 
 Each row has the thread's title, with its project under it (or its folder,

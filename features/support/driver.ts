@@ -70,6 +70,8 @@ export type Dump = {
   selection?: Thread | null;
   sidebar: {
     mode: string;
+    /** Above the Inbox (GPUI only): `rows` are the PRs waiting on a review, `reviewed` the user's own PRs with a review to act on. */
+    reviewRequests?: { folded: boolean; rows: { url: string; title: string; place: string; waited: string; late: boolean; draft: boolean }[]; reviewedFolded?: boolean; reviewed?: { url: string; title: string; place: string; waited: string; draft: boolean }[] };
     sections: { name: string; collapsed?: boolean; count?: number | null; shown?: number | null; threads: Thread[] }[];
     snoozed: number;
     archived: number;

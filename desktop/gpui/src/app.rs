@@ -208,6 +208,9 @@ pub struct Threadbear {
     pub(crate) restoring_place: bool,
     /// The Librarian view (librarian.rs).
     pub(crate) librarian: crate::librarian::LibrarianState,
+    /// The open PRs waiting on Mike's review and his own reviewed PRs, for
+    /// the sidebar's two sections above the Inbox (review_requests.rs).
+    pub(crate) review_requests: crate::review_requests::ReviewRequests,
     /// The Recipes view (recipes.rs).
     pub(crate) recipes: crate::recipes::RecipesState,
     /// The Memory Vault browser view (memory_vault.rs, memoryVault experiment).
@@ -621,7 +624,11 @@ impl Threadbear {
             // The section keys are the Swift enum's raw values (plus coordinators).
             Some(saved) => threadbear_core::section_drag::DEFAULT_SECTION_ORDER
                 .into_iter()
-                .chain(["backlog"])
+                .chain([
+                    "backlog",
+                    crate::review_requests::REQUESTS_KEY,
+                    crate::review_requests::REVIEWED_KEY,
+                ])
                 .filter(|k| saved.iter().any(|s| s == k))
                 .collect(),
             None => HashSet::from(["backlog", "hibernating", "archived"]),
@@ -719,6 +726,7 @@ impl Threadbear {
             shows_home: false,
             restoring_place: false,
             librarian: crate::librarian::LibrarianState::new(),
+            review_requests: Default::default(),
             recipes: crate::recipes::RecipesState::new(),
             memory_vault: crate::memory_vault::MemoryVaultState::new(),
             agent_plugins_rev: 0,
@@ -1169,6 +1177,7 @@ impl Threadbear {
                     self.coordinators.loading = false;
                     self.load_coordinators(cx);
                     self.load_project_tasks(cx);
+                    self.load_review_requests(cx);
                     self.load_runner_settings(cx);
                     self.load_starred_models(cx);
                     self.load_user_prefs(cx);

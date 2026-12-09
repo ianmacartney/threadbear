@@ -167,6 +167,9 @@ Before(async function (this: ThreadbearWorld, { pickle }) {
   else delete process.env.TB_MOCK_NESTED;
   if (nestedOff) process.env.TB_MOCK_NESTED_OFF = '1';
   else delete process.env.TB_MOCK_NESTED_OFF;
+  // Two PRs waiting on a review, for the sidebar's Review requests.
+  if (pickle.tags.some((t) => t.name === '@review-requests')) process.env.TB_MOCK_REVIEWS = '1';
+  else delete process.env.TB_MOCK_REVIEWS;
   // Its files read 3 s after the rest of it, as a big PR's are.
   if (pickle.tags.some((t) => t.name === '@slow-pr-files')) process.env.TB_MOCK_PR_FILES_MS = '3000';
   else delete process.env.TB_MOCK_PR_FILES_MS;

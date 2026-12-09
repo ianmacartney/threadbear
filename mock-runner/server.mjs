@@ -836,6 +836,9 @@ function addLivePageDemo(page) {
 const MOCK_PR_URL = 'https://github.com/acme/app/pull/72';
 // Set once a TB_MOCK_PR_DRAFT draft is marked ready, so it stays open.
 let mockPrReadied = false;
+// The made-up PR has been approved or merged, so github.reviewRequests
+// no longer lists it.
+let mockPrReviewed = false;
 const mockPr = {
   url: MOCK_PR_URL, owner: 'acme', repo: 'app', number: 72, title: 'Fewer approvals when a fork brings in a release', author: 'ianmacartney',
   state: 'open', head: 'approvals-fixes', base: 'main', additions: 33, deletions: 11, changedFiles: 2,
@@ -2417,8 +2420,28 @@ async function dispatch(client, method, p) {
       const prs = p.state === 'all' ? all : all.filter((x) => x.state === 'open' || x.state === 'draft');
       return { prs, repos: [`${mockPr.owner}/${mockPr.repo}`] };
     }
+    // The sidebar's Review requests (docs/protocol/panels.md, "Review
+    // requests"): none, so every other spec's sidebar stays as it was, or
+    // with TB_MOCK_REVIEWS two requests, the made-up PR waiting three days
+    // and another two hours, and two reviewed PRs of the user's own.
+    // Approving or merging the made-up PR takes it off the requests.
+    case 'github.reviewRequests': {
+      if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
+      if (!process.env.TB_MOCK_REVIEWS) return { requests: [], reviewed: [] };
+      const ago = (hours) => new Date(Date.now() - hours * 3_600_000).toISOString();
+      const requests = [
+        { url: MOCK_PR_URL, owner: 'acme', repo: 'app', number: 72, title: mockPr.title, author: mockPr.author, draft: false, requestedAt: ago(73) },
+        { url: 'https://github.com/acme/site/pull/9', owner: 'acme', repo: 'site', number: 9, title: 'Pricing page copy', author: 'ian', draft: true, requestedAt: ago(2.5) },
+      ];
+      const reviewed = [
+        { url: 'https://github.com/acme/app/pull/60', owner: 'acme', repo: 'app', number: 60, title: 'Resume uploads after a crash', draft: false, verdict: 'changes', by: ['ian'], reviewedAt: ago(26) },
+        { url: 'https://github.com/acme/app/pull/66', owner: 'acme', repo: 'app', number: 66, title: 'Shorter retry backoff', draft: false, verdict: 'approved', by: ['ann', 'bob'], reviewedAt: ago(4.2) },
+      ];
+      return { requests: mockPrReviewed ? requests.slice(1) : requests, reviewed };
+    }
     case 'github.prAct': {
       await new Promise((resolve) => setTimeout(resolve, 400));
+      if (p.action === 'approve' || p.action === 'merge') mockPrReviewed = true;
       if (p.action === 'close') mockPr.state = 'closed';
       else if (p.action === 'reopen') mockPr.state = 'open';
       else if (p.action === 'ready') {

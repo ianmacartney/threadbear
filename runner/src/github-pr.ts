@@ -586,3 +586,148 @@ export async function listRepoPrs(
   allPrs.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.number - a.number);
   return { prs: allPrs, repos, ...(firstError && !allPrs.length ? { error: firstError } : {}) };
 }
+
+// The sidebar's two review sections above the Inbox (Seth asked, 3 Dec 2026),
+// read in one GraphQL call with two searches. `requests` are the open PRs
+// GitHub is waiting on the signed-in gh account to review. `reviewed` are that
+// account's own open PRs a person has reviewed, which now wait on the author
+// to fix or merge.
+type ReviewRequest = { url: string; owner: string; repo: string; number: number; title: string; author: string; draft: boolean; requestedAt: string };
+type ReviewVerdict = 'changes' | 'approved' | 'commented';
+type ReviewedPr = { url: string; owner: string; repo: string; number: number; title: string; draft: boolean; verdict: ReviewVerdict; by: string[]; reviewedAt: string };
+type Reviews = { requests: ReviewRequest[]; reviewed: ReviewedPr[] };
+
+// `requestedAt` is when the review was asked for, which `gh search prs`
+// doesn't give, so each requested PR's ReviewRequestedEvents come with it.
+// `-review:none` keeps the author's PRs that have a review; `latestReviews`
+// is each reviewer's last one, and `reviewRequests` the reviewers asked to
+// look again.
+const REVIEWS_QUERY = `query {
+  viewer { login }
+  requested: search(query: "is:open is:pr review-requested:@me archived:false", type: ISSUE, first: 50) {
+    nodes { ... on PullRequest {
+      number title url isDraft createdAt
+      author { login }
+      timelineItems(last: 40, itemTypes: [REVIEW_REQUESTED_EVENT]) {
+        nodes { ... on ReviewRequestedEvent { createdAt requestedReviewer { __typename ... on User { login } } } }
+      }
+    } }
+  }
+  mine: search(query: "is:open is:pr author:@me archived:false -review:none sort:updated-desc", type: ISSUE, first: 100) {
+    nodes { ... on PullRequest {
+      number title url isDraft
+      latestReviews(first: 30) { nodes { state submittedAt author { __typename login } } }
+      reviewRequests(first: 30) { nodes { requestedReviewer { ... on User { login } } } }
+    } }
+  }
+}`;
+
+// The parts of GitHub's answer to REVIEWS_QUERY that are read. Every field
+// is optional: a search node that isn't a PR comes back as `{}`.
+type GqlActor = { __typename?: string; login?: string } | null;
+type GqlPr = {
+  number?: number;
+  title?: string;
+  url?: string;
+  isDraft?: boolean;
+  createdAt?: string;
+  author?: GqlActor;
+  timelineItems?: { nodes?: ({ createdAt?: string; requestedReviewer?: GqlActor } | null)[] };
+  latestReviews?: { nodes?: ({ state?: string; submittedAt?: string; author?: GqlActor } | null)[] };
+  reviewRequests?: { nodes?: ({ requestedReviewer?: GqlActor } | null)[] };
+};
+type GqlReviews = { data?: { viewer?: GqlActor; requested?: { nodes?: (GqlPr | null)[] }; mine?: { nodes?: (GqlPr | null)[] } } };
+
+const lower = (actor: GqlActor | undefined) => String(actor?.login ?? '').toLowerCase();
+
+/** When this PR's review was last asked of `login`. A request made through a
+ *  team names the team, not the person, so with no event naming `login` the
+ *  latest team request counts, and failing that the PR's own start. */
+function requestedAt(pr: GqlPr, login: string): string {
+  const events = (pr.timelineItems?.nodes ?? []).flatMap((e) => (e ? [e] : []));
+  const latest = (match: (reviewer: GqlActor | undefined) => boolean) =>
+    events
+      .filter((e) => match(e.requestedReviewer))
+      .map((e) => String(e.createdAt ?? ''))
+      .sort()
+      .pop();
+  const mine = latest((reviewer) => lower(reviewer) === login.toLowerCase());
+  const team = latest((reviewer) => reviewer?.__typename === 'Team');
+  return mine || team || String(pr.createdAt ?? '');
+}
+
+const VERDICTS: [string, ReviewVerdict][] = [
+  ['CHANGES_REQUESTED', 'changes'],
+  ['APPROVED', 'approved'],
+  ['COMMENTED', 'commented'],
+];
+
+/** The action the reviews on one of the account's own PRs ask of its author:
+ *  `changes` if any reviewer's last review asked for them, else `approved`,
+ *  else `commented`, with who said so and when the last of them did. Left
+ *  out (undefined): reviews by bots and by the author, and a reviewer the
+ *  author has asked to look again, since the PR then waits on that reviewer. */
+function verdict(pr: GqlPr, login: string): Pick<ReviewedPr, 'verdict' | 'by' | 'reviewedAt'> | undefined {
+  const asked = new Set((pr.reviewRequests?.nodes ?? []).map((r) => lower(r?.requestedReviewer)));
+  const reviews = (pr.latestReviews?.nodes ?? []).flatMap((r) => {
+    const who = lower(r?.author);
+    return r && who && r.author?.__typename !== 'Bot' && who !== login.toLowerCase() && !asked.has(who) ? [r] : [];
+  });
+  for (const [state, name] of VERDICTS) {
+    const said = reviews.filter((r) => r.state === state);
+    if (!said.length) continue;
+    const reviewedAt = said.map((r) => String(r.submittedAt ?? '')).sort().pop() ?? '';
+    return { verdict: name, by: said.map((r) => String(r.author?.login ?? '')), reviewedAt };
+  }
+  return undefined;
+}
+
+// Kept a minute, so several windows and a poll every few minutes cost one
+// call. `github.prAct` clears it: an approval or a merge takes a PR off.
+const REVIEWS_TTL_MS = 60_000;
+let reviewsCache: { at: number; reviews: Promise<Reviews> } | undefined;
+
+export function forgetReviews(): void {
+  reviewsCache = undefined;
+}
+
+/** Both lists, each longest waiting first. Throws gh's own words when the
+ *  call fails. */
+export function reviews(gh: Gh = realGh, now = Date.now()): Promise<Reviews> {
+  if (reviewsCache && now - reviewsCache.at < REVIEWS_TTL_MS) return reviewsCache.reviews;
+  const read = readReviews(gh);
+  const kept = { at: now, reviews: read };
+  reviewsCache = kept;
+  // A failed call isn't kept: the next ask tries GitHub again.
+  read.catch(() => {
+    if (reviewsCache === kept) reviewsCache = undefined;
+  });
+  return read;
+}
+
+async function readReviews(gh: Gh): Promise<Reviews> {
+  const out = await run(gh, ['api', 'graphql', '-f', `query=${REVIEWS_QUERY}`]);
+  if (!out.ok) throw new Error(failed(out.stderr));
+  const data = (JSON.parse(out.stdout) as GqlReviews).data ?? {};
+  const login = String(data.viewer?.login ?? '');
+  // The PR's canonical URL, repo and number, or undefined for a node that isn't a PR.
+  const place = (pr: GqlPr) => {
+    const ref = parsePrUrl(String(pr.url ?? ''));
+    return ref && { url: `https://github.com/${repoArg(ref)}/pull/${ref.number}`, ...ref, title: String(pr.title ?? '') };
+  };
+  const requests: ReviewRequest[] = [];
+  for (const pr of data.requested?.nodes ?? []) {
+    const at = pr && place(pr);
+    if (pr && at) requests.push({ ...at, author: String(pr.author?.login ?? 'ghost'), draft: Boolean(pr.isDraft), requestedAt: requestedAt(pr, login) });
+  }
+  const reviewed: ReviewedPr[] = [];
+  for (const pr of data.mine?.nodes ?? []) {
+    const at = pr && place(pr);
+    const said = pr && at && verdict(pr, login);
+    if (pr && at && said) reviewed.push({ ...at, draft: Boolean(pr.isDraft), ...said });
+  }
+  return {
+    requests: requests.sort((a, b) => a.requestedAt.localeCompare(b.requestedAt)),
+    reviewed: reviewed.sort((a, b) => a.reviewedAt.localeCompare(b.reviewedAt)),
+  };
+}

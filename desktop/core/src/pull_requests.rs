@@ -710,6 +710,222 @@ pub fn decode_repo_prs(value: &serde_json::Value) -> Vec<RepoPr> {
         .collect()
 }
 
+/// An open PR waiting on the signed-in gh account for a review, as the
+/// runner's `github.reviewRequests` gives it (docs/protocol/panels.md,
+/// "Review requests"). The sidebar lists these above the Inbox.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewRequest {
+    pub url: String,
+    pub owner: String,
+    pub repo: String,
+    pub number: u64,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub draft: bool,
+    /// ISO 8601: when the review was asked for.
+    #[serde(default)]
+    pub requested_at: String,
+}
+
+/// One of the signed-in gh account's own open PRs that a person has
+/// reviewed, so it now waits on its author to fix or merge (the runner's
+/// `github.reviewRequests`, `reviewed`). The sidebar lists these under the
+/// review requests.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewedPr {
+    pub url: String,
+    pub owner: String,
+    pub repo: String,
+    pub number: u64,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub draft: bool,
+    pub verdict: ReviewVerdict,
+    /// The reviewers who gave `verdict`.
+    #[serde(default)]
+    pub by: Vec<String>,
+    /// ISO 8601: when the last of them reviewed.
+    #[serde(default)]
+    pub reviewed_at: String,
+}
+
+/// What the reviews ask of the author: fix it (`Changes`), merge it
+/// (`Approved`), or read the comments (`Commented`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReviewVerdict {
+    Changes,
+    Approved,
+    Commented,
+}
+
+impl ReviewVerdict {
+    /// "Changes requested by", before the reviewers' names.
+    pub fn words(self) -> &'static str {
+        match self {
+            ReviewVerdict::Changes => "Changes requested by",
+            ReviewVerdict::Approved => "Approved by",
+            ReviewVerdict::Commented => "Comments from",
+        }
+    }
+
+    /// The same with no reviewer to name.
+    pub fn bare(self) -> &'static str {
+        match self {
+            ReviewVerdict::Changes => "Changes requested",
+            ReviewVerdict::Approved => "Approved",
+            ReviewVerdict::Commented => "Comments",
+        }
+    }
+}
+
+impl ReviewedPr {
+    /// The runner's `reviewed`, longest waiting first as it sent them. One
+    /// that doesn't decode (a verdict a newer runner added) is left out.
+    pub fn decode_list(reviewed: &serde_json::Value) -> Vec<ReviewedPr> {
+        reviewed
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|r| serde_json::from_value(r.clone()).ok())
+            .collect()
+    }
+
+    pub fn title_shown(&self) -> String {
+        if self.title.trim().is_empty() {
+            format!("PR {}", self.number)
+        } else {
+            self.title.clone()
+        }
+    }
+
+    /// "Approved by ann, bob".
+    pub fn verdict_words(&self) -> String {
+        if self.by.is_empty() {
+            self.verdict.bare().to_owned()
+        } else {
+            format!("{} {}", self.verdict.words(), self.by.join(", "))
+        }
+    }
+
+    /// The row's second line: "convex/agent #582 · Approved by ann".
+    pub fn place(&self) -> String {
+        format!(
+            "{}/{} #{} \u{b7} {}",
+            self.owner,
+            self.repo,
+            self.number,
+            self.verdict_words()
+        )
+    }
+
+    /// The row's right-hand words, since the review: "3h", "2d". Empty when
+    /// the time is unknown.
+    pub fn waited(&self, now_ms: i64) -> String {
+        match crate::inbox::parse_ms(&self.reviewed_at) {
+            Some(at) => crate::inbox::ago(at, now_ms),
+            None => String::new(),
+        }
+    }
+
+    /// The row's tooltip.
+    pub fn tip(&self, now_ms: i64) -> String {
+        let draft = if self.draft { "Draft. " } else { "" };
+        let when = match self.waited(now_ms).as_str() {
+            "" => String::new(),
+            "now" => ", just now".to_owned(),
+            w => format!(", {w} ago"),
+        };
+        format!(
+            "{}\n{draft}{}/{} #{}\n{}{when}",
+            self.title_shown(),
+            self.owner,
+            self.repo,
+            self.number,
+            self.verdict_words()
+        )
+    }
+}
+
+/// How long a review request can wait before its time turns orange: a
+/// working day's reply is fine, two days isn't.
+pub const REVIEW_LATE_MS: i64 = 2 * 24 * 60 * 60 * 1000;
+
+impl ReviewRequest {
+    /// The runner's `requests`, longest waiting first as it sent them. One
+    /// that doesn't decode (a field a newer runner changed) is left out
+    /// rather than losing the whole list.
+    pub fn decode_list(requests: &serde_json::Value) -> Vec<ReviewRequest> {
+        requests
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|r| serde_json::from_value(r.clone()).ok())
+            .collect()
+    }
+
+    /// "PR 582" for a request GitHub sent with no title.
+    pub fn title_shown(&self) -> String {
+        if self.title.trim().is_empty() {
+            format!("PR {}", self.number)
+        } else {
+            self.title.clone()
+        }
+    }
+
+    /// The row's second line: "convex/agent #582 · robelest".
+    pub fn place(&self) -> String {
+        format!(
+            "{}/{} #{} \u{b7} {}",
+            self.owner, self.repo, self.number, self.author
+        )
+    }
+
+    /// Milliseconds since the review was asked for, or None when
+    /// `requested_at` isn't a time.
+    pub fn waited_ms(&self, now_ms: i64) -> Option<i64> {
+        crate::inbox::parse_ms(&self.requested_at).map(|at| (now_ms - at).max(0))
+    }
+
+    /// The row's right-hand words: "now", "5m", "3h", "2d", "6w", as a
+    /// thread row's time (`inbox::ago`). Empty when the time is unknown.
+    pub fn waited(&self, now_ms: i64) -> String {
+        match crate::inbox::parse_ms(&self.requested_at) {
+            Some(at) => crate::inbox::ago(at, now_ms),
+            None => String::new(),
+        }
+    }
+
+    /// Waiting longer than `REVIEW_LATE_MS`.
+    pub fn late(&self, now_ms: i64) -> bool {
+        self.waited_ms(now_ms).is_some_and(|w| w >= REVIEW_LATE_MS)
+    }
+
+    /// The row's tooltip.
+    pub fn tip(&self, now_ms: i64) -> String {
+        let draft = if self.draft { "Draft. " } else { "" };
+        let waited = match self.waited(now_ms).as_str() {
+            "" => String::new(),
+            "now" => "\nReview requested just now".to_owned(),
+            w => format!("\nReview requested {w} ago"),
+        };
+        format!(
+            "{}\n{draft}{}/{} #{} by {}{waited}",
+            self.title_shown(),
+            self.owner,
+            self.repo,
+            self.number,
+            self.author
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -993,5 +1209,61 @@ mod tests {
             Some("ecom-api#4940")
         );
         assert_eq!(short_ref("https://example.com/x"), None);
+    }
+
+    #[test]
+    fn review_requests_decode_and_say_how_long_they_waited() {
+        let list = ReviewRequest::decode_list(&serde_json::json!([
+            { "url": "https://github.com/convex/agent/pull/582", "owner": "convex", "repo": "agent", "number": 582, "title": "Durable turns", "author": "robelest", "draft": false, "requestedAt": "2026-12-01T12:00:00Z" },
+            { "url": "https://github.com/acme/app/pull/3", "owner": "acme", "repo": "app", "number": 3, "title": " ", "author": "ian", "draft": true, "requestedAt": "", "somethingNew": 1 },
+            { "url": "no number" },
+        ]));
+        assert_eq!(list.len(), 2, "one that doesn't decode is left out");
+        let now = crate::inbox::parse_ms("2026-12-03T15:00:00Z").unwrap();
+        let (first, second) = (&list[0], &list[1]);
+        assert_eq!(first.title_shown(), "Durable turns");
+        assert_eq!(first.place(), "convex/agent #582 \u{b7} robelest");
+        assert_eq!(first.waited(now), "2d");
+        assert!(first.late(now));
+        assert!(!first.late(now - 24 * 60 * 60 * 1000));
+        assert_eq!(
+            first.tip(now),
+            "Durable turns\nconvex/agent #582 by robelest\nReview requested 2d ago"
+        );
+        // No title, no time: the number stands in and no wait is claimed.
+        assert_eq!(second.title_shown(), "PR 3");
+        assert_eq!(second.waited(now), "");
+        assert!(!second.late(now));
+        assert_eq!(second.tip(now), "PR 3\nDraft. acme/app #3 by ian");
+        assert!(ReviewRequest::decode_list(&serde_json::Value::Null).is_empty());
+    }
+
+    #[test]
+    fn reviewed_prs_say_who_reviewed_and_how_long_ago() {
+        let list = ReviewedPr::decode_list(&serde_json::json!([
+            { "url": "https://github.com/acme/app/pull/90", "owner": "acme", "repo": "app", "number": 90, "title": "Resume uploads", "draft": false, "verdict": "changes", "by": ["ian"], "reviewedAt": "2026-12-03T12:00:00Z" },
+            { "url": "https://github.com/acme/app/pull/91", "owner": "acme", "repo": "app", "number": 91, "title": "", "draft": true, "verdict": "approved", "by": ["ann", "bob"], "reviewedAt": "" },
+            { "url": "https://github.com/acme/app/pull/92", "owner": "acme", "repo": "app", "number": 92, "verdict": "commented" },
+            { "url": "https://github.com/acme/app/pull/93", "owner": "acme", "repo": "app", "number": 93, "verdict": "something new" },
+        ]));
+        assert_eq!(list.len(), 3, "an unknown verdict is left out");
+        let now = crate::inbox::parse_ms("2026-12-03T15:00:00Z").unwrap();
+        assert_eq!(
+            list[0].place(),
+            "acme/app #90 \u{b7} Changes requested by ian"
+        );
+        assert_eq!(list[0].waited(now), "3h");
+        assert_eq!(
+            list[0].tip(now),
+            "Resume uploads\nacme/app #90\nChanges requested by ian, 3h ago"
+        );
+        assert_eq!(list[1].title_shown(), "PR 91");
+        assert_eq!(list[1].place(), "acme/app #91 \u{b7} Approved by ann, bob");
+        assert_eq!(list[1].waited(now), "");
+        assert_eq!(
+            list[1].tip(now),
+            "PR 91\nDraft. acme/app #91\nApproved by ann, bob"
+        );
+        assert_eq!(list[2].place(), "acme/app #92 \u{b7} Comments");
     }
 }

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parsePrUrl, parseGithubRepoUrl, listRepoPrs, fetchPr, fetchPrFiles, prAct, splitPatch, prStates, prStatus, forgetStates } from '../../src/github-pr.ts';
+import { parsePrUrl, parseGithubRepoUrl, listRepoPrs, fetchPr, fetchPrFiles, prAct, splitPatch, prStates, prStatus, reviews, forgetReviews, forgetStates } from '../../src/github-pr.ts';
 import type { Gh } from '../../src/land-gate.ts';
 
 const view = {
@@ -289,4 +289,66 @@ test('listRepoPrs deduplicates folders, caches per repo/state, and clears on for
   forgetStates({ owner: 'acme', repo: 'repo-list', number: 18 });
   await listRepoPrs(['/tmp/a1'], { state: 'open', resolveRepo }, gh, 10_000);
   assert.equal(calls.length, 2);
+});
+
+test('reviews lists the PRs waiting on gh\'s account and its own reviewed PRs, longest waiting first', async () => {
+  forgetReviews();
+  const event = (createdAt: string, reviewer: object) => ({ createdAt, requestedReviewer: reviewer });
+  const pr = (repo: string, number: number, more: object = {}) => ({ number, title: `PR ${number}`, url: `https://github.com/${repo}/pull/${number}`, isDraft: false, ...more });
+  const me = { __typename: 'User', login: 'Seth' };
+  const requested = [
+    // Asked on the 2nd, taken off, and asked again on the 5th: the 5th counts.
+    pr('acme/app', 72, { createdAt: '2026-11-01T00:00:00Z', author: { login: 'ian' }, timelineItems: { nodes: [event('2026-11-02T00:00:00Z', me), event('2026-11-03T00:00:00Z', { __typename: 'User', login: 'other' }), event('2026-11-05T00:00:00Z', me)] } }),
+    // Asked through a team: the team's request.
+    pr('acme/other', 3, { createdAt: '2026-10-01T00:00:00Z', isDraft: true, author: null, timelineItems: { nodes: [event('2026-10-04T00:00:00Z', { __typename: 'Team' })] } }),
+    // No event GitHub still has: the PR's own start.
+    pr('acme/app', 80, { createdAt: '2026-11-20T00:00:00Z', author: { login: 'ian' }, timelineItems: { nodes: [] } }),
+    // Not a PR (the search can return an empty node).
+    {},
+  ];
+  const review = (state: string, login: string, submittedAt: string, type = 'User') => ({ state, submittedAt, author: { __typename: type, login } });
+  const asked = (...logins: string[]) => ({ nodes: logins.map((login) => ({ requestedReviewer: { login } })) });
+  const mine = [
+    // One approval and one request for changes: changes wins.
+    pr('acme/app', 90, { latestReviews: { nodes: [review('APPROVED', 'ann', '2026-11-10T00:00:00Z'), review('CHANGES_REQUESTED', 'ian', '2026-11-08T00:00:00Z')] }, reviewRequests: asked() }),
+    // Two approvals: both named, the later one's time.
+    pr('acme/app', 91, { latestReviews: { nodes: [review('APPROVED', 'ann', '2026-11-01T00:00:00Z'), review('APPROVED', 'bob', '2026-11-03T00:00:00Z')] }, reviewRequests: asked() }),
+    // Ian asked for changes and has been asked to look again: it waits on Ian.
+    pr('acme/app', 92, { latestReviews: { nodes: [review('CHANGES_REQUESTED', 'ian', '2026-11-08T00:00:00Z')] }, reviewRequests: asked('Ian') }),
+    // Only a bot and the author's own reply: nobody to act on.
+    pr('acme/app', 93, { latestReviews: { nodes: [review('COMMENTED', 'cubic-dev-ai', '2026-11-08T00:00:00Z', 'Bot'), review('COMMENTED', 'seth', '2026-11-09T00:00:00Z')] }, reviewRequests: asked() }),
+    // A person's comments alone.
+    pr('acme/app', 94, { isDraft: true, latestReviews: { nodes: [review('COMMENTED', 'ann', '2026-11-02T00:00:00Z')] }, reviewRequests: asked() }),
+  ];
+  const calls: string[][] = [];
+  const gh = fakeGh(calls, { 'api graphql': { ok: true, stdout: JSON.stringify({ data: { viewer: { login: 'seth' }, requested: { nodes: requested }, mine: { nodes: mine } } }) } });
+  const got = await reviews(gh, 1000);
+  assert.deepEqual(got.requests, [
+    { url: 'https://github.com/acme/other/pull/3', owner: 'acme', repo: 'other', number: 3, title: 'PR 3', author: 'ghost', draft: true, requestedAt: '2026-10-04T00:00:00Z' },
+    { url: 'https://github.com/acme/app/pull/72', owner: 'acme', repo: 'app', number: 72, title: 'PR 72', author: 'ian', draft: false, requestedAt: '2026-11-05T00:00:00Z' },
+    { url: 'https://github.com/acme/app/pull/80', owner: 'acme', repo: 'app', number: 80, title: 'PR 80', author: 'ian', draft: false, requestedAt: '2026-11-20T00:00:00Z' },
+  ]);
+  assert.deepEqual(got.reviewed, [
+    { url: 'https://github.com/acme/app/pull/94', owner: 'acme', repo: 'app', number: 94, title: 'PR 94', draft: true, verdict: 'commented', by: ['ann'], reviewedAt: '2026-11-02T00:00:00Z' },
+    { url: 'https://github.com/acme/app/pull/91', owner: 'acme', repo: 'app', number: 91, title: 'PR 91', draft: false, verdict: 'approved', by: ['ann', 'bob'], reviewedAt: '2026-11-03T00:00:00Z' },
+    { url: 'https://github.com/acme/app/pull/90', owner: 'acme', repo: 'app', number: 90, title: 'PR 90', draft: false, verdict: 'changes', by: ['ian'], reviewedAt: '2026-11-08T00:00:00Z' },
+  ]);
+  assert.match(calls[0].join(' '), /review-requested:@me/);
+  assert.match(calls[0].join(' '), /author:@me/);
+  await reviews(gh, 30_000);
+  assert.equal(calls.length, 1, 'kept a minute');
+  await reviews(gh, 70_000);
+  assert.equal(calls.length, 2, 'asked again after a minute');
+  forgetReviews();
+  await reviews(gh, 70_000);
+  assert.equal(calls.length, 3, 'asked again once forgotten');
+});
+
+test('reviews gives gh\'s error and asks again next time', async () => {
+  forgetReviews();
+  const calls: string[][] = [];
+  const no = fakeGh(calls, { 'api graphql': { ok: false, stdout: '', stderr: 'gh: not logged in' } });
+  await assert.rejects(reviews(no, 1000), /not logged in/);
+  await assert.rejects(reviews(no, 1001), /not logged in/);
+  assert.equal(calls.length, 2, 'a failure is not kept');
 });

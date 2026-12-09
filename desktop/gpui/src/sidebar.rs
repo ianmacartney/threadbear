@@ -620,6 +620,7 @@ impl SidebarState {
         let asleep = quiet.clone();
         let tick = cx.spawn(async move |this, cx| {
             let mut redrawn = std::time::Instant::now();
+            let mut reviews_read = redrawn;
             loop {
                 if asleep.get() {
                     let left = QUIET_REDRAW.saturating_sub(redrawn.elapsed());
@@ -664,6 +665,10 @@ impl SidebarState {
                     // A hibernating thread waking changes the badge's count.
                     if twentieth || expired_restored {
                         t.refresh_dock_badge();
+                    }
+                    if reviews_read.elapsed() >= crate::review_requests::POLL_INTERVAL {
+                        reviews_read = std::time::Instant::now();
+                        t.load_review_requests(cx);
                     }
                     !ticking && t.pending_updates.is_empty()
                 });
@@ -2399,6 +2404,14 @@ impl Threadbear {
                 .count();
             let draggable = !searching && visible_count > 1;
             for section in sections.iter() {
+                // The PRs waiting on a review, just above the Inbox
+                // (review_requests.rs).
+                if section.key == "inbox" {
+                    for (key, row) in self.render_review_requests(searching, &p, cx) {
+                        list = list.child(motion.row(&key, row));
+                        drawn.push(key);
+                    }
+                }
                 // Empty sections other than Inbox are left out, and Inbox too
                 // while searching (`ThreadSection`).
                 if section.rows.is_empty() && (section.key != "inbox" || searching) {
@@ -4499,7 +4512,7 @@ impl Threadbear {
             .iter()
             .map(|g| json!({ "title": g.title, "count": g.len, "folded": !self.sidebar.open_groups.contains(&self.group_fold_key(g)) }))
             .collect();
-        json!({ "mode": "inbox", "sections": sections, "snoozed": snoozed, "archived": archived, "sort": self.sidebar.order.name(), "group": self.sidebar.group.name(), "groups": groups, "loading": !self.sidebar.loaded, "nested": nesting.is_some(), "dragging": self.sidebar.section_drag.dragged_key() })
+        json!({ "mode": "inbox", "reviewRequests": self.review_requests_dump(), "sections": sections, "snoozed": snoozed, "archived": archived, "sort": self.sidebar.order.name(), "group": self.sidebar.group.name(), "groups": groups, "loading": !self.sidebar.loaded, "nested": nesting.is_some(), "dragging": self.sidebar.section_drag.dragged_key() })
     }
 
     /// `row` as `dump` shows the open thread (`selection`).

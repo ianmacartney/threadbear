@@ -603,6 +603,13 @@ impl SidePane {
                             }
                         }
                         this.load_pr(&url, cx);
+                        // An approval or a merge takes the PR off the
+                        // sidebar's Review requests (review_requests.rs).
+                        if let Some(app) = this.app.upgrade() {
+                            cx.defer(move |cx| {
+                                app.update(cx, |app, cx| app.load_review_requests(cx));
+                            });
+                        }
                     }
                     Err(e) => ui.error = Some(e.message),
                 }
