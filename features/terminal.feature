@@ -160,7 +160,7 @@ Feature: The Terminal
     Then the Terminal says "This thread's folder isn't on this Mac any more, so this terminal is in your home folder."
     And the Terminal offers to start a shell
 
-  @terminal.panel @swift-pending
+  @terminal.panel
   Scenario: Scheduled clears the Terminal's notice about the previous thread
     When I open the thread "Morning brief"
     And I archive the open thread

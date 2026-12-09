@@ -142,7 +142,7 @@ Feature: Acting on a thread from its sidebar row
     Then the "Hibernating" section lists "Morning brief"
     And the row "Morning brief" says "woodworking" on the right
 
-  @sidebar.row.menu @sidebar.backlog @swift-pending
+  @sidebar.row.menu @sidebar.backlog
   Scenario: Defer a thread and review its place
     When I right-click the row "Morning brief" and leave its menu open
     And I choose "Move to Backlog" in the menu

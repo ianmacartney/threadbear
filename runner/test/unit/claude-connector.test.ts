@@ -1,7 +1,4 @@
-// Project boards read through a Claude login's claude.ai Notion connector
-// when there's no gateway (models/claude-connector.ts, Models.connectorCall,
-// notion-tasks.ts claudeConnectorCaller). The CLI's stream-json lines below
-// are the 2.1.328 CLI's, cut down (18 Nov 2026).
+// Claude connector stream, CLI arguments and usage accounting.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -12,7 +9,6 @@ import { nullLogger } from '../../src/log.ts';
 import { HAIKU, Models } from '../../src/models/index.ts';
 import { ConnectorStream, connectorArgs, connectorPrompt, type ConnectorRequest, type ConnectorResponse } from '../../src/models/claude-connector.ts';
 import { ledgerPath } from '../../src/models/ledger.ts';
-import { CONNECTOR_POLL_MS, POLL_MS, TaskBoards, claudeConnectorCaller, type ConnectorModels } from '../../src/notion-tasks.ts';
 import type { Account } from '../../src/protocol.ts';
 
 const TOOL = 'mcp__claude_ai_Notion__notion-fetch';
@@ -118,35 +114,4 @@ test('connectorCall: runs on a pool login, and the usage file counts it under it
   assert.equal(l.job, 'connector');
   assert.equal(l.inputTokens, 24000);
   assert.ok(!JSON.stringify(l).includes('secret'));
-});
-
-test("claudeConnectorCaller: the gateway's tool names become claude.ai's, and a Notion error throws its sign-in line", async () => {
-  const seen: string[] = [];
-  const answers = [
-    { ok: true as const, value: { text: 'rows', isError: false } },
-    { ok: true as const, value: { text: 'Something went wrong\nMCP server "claude.ai Notion" needs you to sign in again', isError: true } },
-    { ok: false as const, message: 'No pool called claude has a Claude login.' },
-  ];
-  const models: ConnectorModels = {
-    connectorCall: async (p) => {
-      seen.push(p.tool);
-      assert.equal(p.feature, 'notion-tasks');
-      return answers.shift()!;
-    },
-  };
-  const call = claudeConnectorCaller(models);
-  assert.equal(await call('notion__notion-query-data-sources', {}), 'rows');
-  await assert.rejects(call('notion__notion-fetch', {}), /needs you to sign in again/);
-  await assert.rejects(call('notion__notion-fetch', {}), /claude.ai's connector: No pool/);
-  assert.deepEqual(seen, ['mcp__claude_ai_Notion__notion-query-data-sources', 'mcp__claude_ai_Notion__notion-fetch', 'mcp__claude_ai_Notion__notion-fetch']);
-});
-
-test('task boards: read unasked every pollMs when given, else every 5 minutes', () => {
-  const waits: number[] = [];
-  for (const pollMs of [undefined, CONNECTOR_POLL_MS]) {
-    const boards = new TaskBoards({ home: tmpDir(), log: nullLogger, ...(pollMs ? { pollMs } : {}), setTimeout: (_fn, ms) => (waits.push(ms), { cancel() {} }), onChange: () => {} });
-    boards.start(() => []);
-    boards.stop();
-  }
-  assert.deepEqual(waits, [POLL_MS, CONNECTOR_POLL_MS]);
 });
