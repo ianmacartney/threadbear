@@ -228,7 +228,7 @@ pub enum ShortcutCommand {
 }
 
 impl ShortcutCommand {
-    pub const ALL: [ShortcutCommand; 33] = [
+    pub const ALL: [ShortcutCommand; 34] = [
         Self::NewThread,
         Self::OpenInZed,
         Self::Archive,
@@ -568,7 +568,7 @@ mod tests {
             unique.len(),
             "two commands can't start on one key"
         );
-        assert_eq!(ShortcutCommand::ALL.len(), 33);
+        assert_eq!(ShortcutCommand::ALL.len(), 34);
         assert_eq!(
             ShortcutCommand::ShowRecipes.default_key(),
             Some(key("cmd+5"))
