@@ -14,6 +14,7 @@ public final class FakeBackend: Backend, @unchecked Sendable {
     private var scheduleList: [PhoneSchedule]
     private var starredModelsSnapshot: StarredModelsSnapshot? = StarredModelsSnapshot(models: [], rev: 1)
     private var userPrefsSnapshot: UserPrefsSnapshot? = UserPrefsSnapshot(revs: [:])
+    private var taskList: [PhoneTask] = FakeBackend.sampleTasks
     private var commands: [String: CommandStatus] = [:]
     /// Messages sent while the runner's offline (`runnerOnline: false`),
     /// by thread, as phone:waiting lists them.
@@ -619,6 +620,26 @@ public final class FakeBackend: Backend, @unchecked Sendable {
 
     public func projects() -> AsyncThrowingStream<[PhoneProject], Error> {
         watch { Self.sampleProjects }
+    }
+
+    public func projectTasks(runnerId: String, projectId: String) -> AsyncThrowingStream<[PhoneTask], Error> {
+        watch { [unowned self] in lock.withLock { taskList.filter { $0.projectId == projectId } } }
+    }
+
+    public func projectDetail(runnerId: String, projectId: String) -> AsyncThrowingStream<PhoneProjectDetail?, Error> {
+        watch { projectId == "p_garden" ? PhoneProjectDetail(state: "The shady bed's plant list is under way. Next: decide on raised beds, then price the timber.") : PhoneProjectDetail(state: "") }
+    }
+
+    public func setTaskState(runnerId: String, taskId: String, rev: Int, done: Bool) async throws -> Int? {
+        var result: Int?
+        mutate { s in
+            guard let i = s.taskList.firstIndex(where: { $0.id == taskId }), s.taskList[i].rev == rev else { return }
+            s.taskList[i].state = done ? .done : .todo
+            s.taskList[i].closedAt = done ? ISO8601DateFormatter().string(from: Date()) : nil
+            s.taskList[i].rev += 1
+            result = s.taskList[i].rev
+        }
+        return result
     }
 
     public func inboxChanges() -> AsyncThrowingStream<[PhoneThread], Error> { threads(.inbox) }
@@ -1274,6 +1295,16 @@ public final class FakeBackend: Backend, @unchecked Sendable {
         PhoneProject(id: "p_site", title: "Website", icon: PhoneProjectIcon(symbol: "globe", by: "librarian")),
     ]
 
+    /// The Garden planner's tasks, for the project sheet.
+    public static let sampleTasks: [PhoneTask] = [
+        PhoneTask(id: "t_garden01", number: 1, projectId: "p_garden", title: "Plant list for the shady bed", state: .doing, owner: .init(kind: "agent")),
+        PhoneTask(id: "t_garden02", number: 2, projectId: "p_garden", type: .question, title: "Raised beds or straight into the ground", owner: .init(kind: "you")),
+        PhoneTask(id: "t_garden03", number: 3, projectId: "p_garden", title: "Price up the timber", state: .waiting, owner: .init(kind: "person", name: "Sam")),
+        PhoneTask(id: "t_garden04", number: 4, projectId: "p_garden", title: "Watering rota", parentId: "t_garden01"),
+        PhoneTask(id: "t_garden05", number: 5, projectId: "p_garden", title: "Sketch the layout"),
+        PhoneTask(id: "t_garden06", number: 6, projectId: "p_garden", title: "Measure the plot", state: .done, closedAt: "2026-11-30T10:00:00Z"),
+    ]
+
     static func sample(now: Date) -> (threads: [PhoneThread], messages: [String: [PhoneMessage]], schedules: [PhoneSchedule]) {
         func ago(_ minutes: Double) -> Date { now.addingTimeInterval(-minutes * 60) }
         let garden = [ProjectRef(id: "p_garden", title: "Garden planner")]
@@ -1384,6 +1415,9 @@ public final class FakeBackend: Backend, @unchecked Sendable {
                 // Another thread's agent writing in: drawn as a card, not Mike's bubble.
                 PhoneMessage(seq: 4, role: .user, text: "[Sent by the agent in the thread \"Upgrade the router\" (a6)]\nThe router upgrade lands tonight and changes the build config. Watch for a slower build.", at: ago(44)),
                 PhoneMessage(seq: 5, role: .assistant, text: "Noted. I'll compare tonight's build time with last week's.", at: ago(43)),
+                // Its schedule's check: folded to what the check found, as the message above is to its first sentence.
+                PhoneMessage(seq: 6, role: .user, text: "[Scheduled: \"Check the nightly build\", Every day at 8:00]\n\nLook at last night's build and say if anything changed.\n\nIts check found this:\n\n```\nBuild 1482 passed in 14m 10s, 3 minutes slower than last week.\n```", origin: "schedule", at: ago(42)),
+                PhoneMessage(seq: 7, role: .assistant, text: "The build passed but ran 3 minutes slower, which matches the router upgrade.", at: ago(41)),
             ],
         ]
         return (threads, messages, schedules)

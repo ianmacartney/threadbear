@@ -211,7 +211,8 @@ for (const mode of MODES) {
 }
 
 test('every read the gate lets through is a real read, not a change', () => {
-  for (const m of GATED_READS) assert.doesNotMatch(m.split('.').pop()!, /^(create|update|delete|set|save|respond|press|trust|run|pair|revoke|restart|answer|edit|share|move|merge|send)/i, m);
+  for (const m of GATED_READS) assert.doesNotMatch(m.split('.').pop()!, /^(create|update|delete|set|save|respond|press|trust|run|pair|revoke|restart|answer|edit|share|move|merge|send|refresh)/i, m);
+  assert.equal(GATED_READS.has('usage.refresh'), false);
 });
 
 test('a thread on Full access still has the lot, through its key', async () => {
@@ -260,6 +261,20 @@ test("a Full access thread can't make a year-long token, here or on another runn
     }
     // Nor send this Mac's logins to another runner (login-share.ts).
     await assert.rejects(c.call('runners.shareLogins', { runnerId: 'cb921b2447ea', on: true }), /user's to do/);
+    c.close();
+  } finally {
+    await server.close();
+  }
+});
+
+test("a Full access thread can't call the methods between runners (drain.*)", async () => {
+  const { h, server, token, url } = await serve();
+  const me = thread(h, 'full');
+  try {
+    const c = await as(url, token, me.id);
+    for (const [method, params] of [['drain.tasks', { op: 'create', args: [{ projectId: 'p1', title: 'x', state: 'bad' }] }], ['drain.projects', { op: 'list', args: [{}] }], ['drain.hello', {}]] as const) {
+      await assert.rejects(c.call(method, params), /Only a runner/);
+    }
     c.close();
   } finally {
     await server.close();
@@ -1717,4 +1732,30 @@ test("a limited thread's key can't schedule new threads above Ask on another run
   const gate = new CallerGate({ runner: h.runner, schedules: scheduler });
   assert.throws(() => gate.check(me.id, 'schedules.create', { text: 'x', cron: '@daily', runnerId: 'r-other' }), (e: { code?: number }) => refused(e));
   assert.equal(gate.check(me.id, 'schedules.create', { text: 'x', cron: '@daily', runnerId: 'r-other', permissionMode: 'ask' }).permissionMode, 'ask');
+});
+
+test("which page's Data view is open, and when its rows change, reaches the app but no agent", async () => {
+  const { h, server, token, url } = await serve();
+  const me = thread(h, 'full');
+  try {
+    const owner = await RunnerClient.connect(url, token);
+    const agent = await as(url, token, me.id);
+    const heard = { owner: [] as string[], agent: [] as string[] };
+    owner.onNotification((m) => heard.owner.push(m));
+    agent.onNotification((m) => heard.agent.push(m));
+    h.runner.publish({ method: 'artifacts.dataChanged', params: { path: '/Users/me/party.html' } });
+    // A note every client gets, after it: once both have it, the first has arrived where it was going.
+    h.runner.publish({ method: 'recipes.updated', params: {} });
+    const until = Date.now() + 5000;
+    while ((!heard.owner.includes('recipes.updated') || !heard.agent.includes('recipes.updated')) && Date.now() < until) {
+      await new Promise((r) => setImmediate(r));
+    }
+    assert.ok(heard.owner.includes('artifacts.dataChanged'));
+    assert.ok(heard.agent.includes('recipes.updated'));
+    assert.ok(!heard.agent.includes('artifacts.dataChanged'));
+    owner.close();
+    agent.close();
+  } finally {
+    await server.close();
+  }
 });

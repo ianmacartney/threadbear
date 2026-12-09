@@ -10,7 +10,7 @@
 # goes to the first one that's free and can run it, or waits for the first
 # that can, and leaves that line for another that frees up before its turn
 # comes (leave_line, below). A Linux host only takes what needs no Mac: a --quick run that
-# doesn't touch ios/, app/ or dock/ (each brings in Swift), with no --shots.
+# doesn't touch ios/ (it brings in Swift).
 # Mike asked on 6 Nov, when nine threads' checks queued at once.
 #
 # A landing's check (THREADBEAR_CHECK_FIRST) that needs a Mac, with a Linux
@@ -213,7 +213,7 @@ if [ "${1:-}" = "--on-host" ]; then
     ls -td "$base/deps/$name-"* 2>/dev/null | tail -n +4 | xargs rm -rf
   done
   # The Swift build folders, kept between runs.
-  for dir in app dock ios/ThreadbearKit; do
+  for dir in ios/ThreadbearKit; do
     [ -d "$src/$dir" ] || continue
     name="$(printf '%s' "$dir" | tr -c 'a-zA-Z0-9' '-')"
     mkdir -p "$base/build/$name"
@@ -435,6 +435,54 @@ PING_SECS="${THREADBEAR_CHECK_PING_SECS:-30}"
 PING_MISSES="${THREADBEAR_CHECK_PING_MISSES:-4}"
 MAX_SECS="${THREADBEAR_CHECK_MAX_SECS:-10800}"
 DEADLINE=$(( $(date +%s) + MAX_SECS ))
+# Shared across watched() subshells, take_copylock and split_run (including
+# split halves) so laptop sleep shifts survive from one remote command to the
+# next without double-crediting concurrent halves (Codex review, 6 Dec 2026).
+# Stored as "<base_deadline> <credited_end> <total_shift>" inside a private
+# 0700 temp directory and updated under a lock file.
+deadline_dir=""
+deadline_file=""
+if [ -n "${THREADBEAR_CHECK_DEADLINE_FILE:-}" ] && [ -f "$THREADBEAR_CHECK_DEADLINE_FILE" ]; then
+  deadline_file="$THREADBEAR_CHECK_DEADLINE_FILE"
+else
+  deadline_dir="$(mktemp -d 2>/dev/null || true)"
+  if [ -n "$deadline_dir" ]; then
+    deadline_file="$deadline_dir/deadline"
+    printf '%s %s 0\n' "$DEADLINE" "$(date +%s)" >"$deadline_file"
+  fi
+fi
+read_deadline() {
+  local base="" credited="" shift=""
+  [ -n "$deadline_file" ] && [ -f "$deadline_file" ] && read -r base credited shift <"$deadline_file" 2>/dev/null
+  case "$base:$shift" in
+    *[!0123456789:]*|:*|*:) printf '%s' "$DEADLINE" ;;
+    *) printf '%s' $((base + shift)) ;;
+  esac
+}
+credit_sleep() {
+  local prev="$1" now="$2"
+  [ -n "$deadline_file" ] && [ -f "$deadline_file" ] || return 0
+  [ "$now" -gt "$prev" ] 2>/dev/null || return 0
+  local lockf_path="${deadline_file%/*}/lock"
+  local updater='
+    df="$1"; prev="$2"; now="$3"
+    read -r base credited shift <"$df" 2>/dev/null || exit 0
+    case "$base:$credited:$shift" in *[!0123456789:]*) exit 0 ;; esac
+    start="$prev"
+    [ "$credited" -gt "$start" ] && start="$credited"
+    add=$((now - start))
+    [ "$add" -gt 0 ] || exit 0
+    printf "%s %s %s\n" "$base" "$now" "$((shift + add))" >"$df.$$.tmp" 2>/dev/null \
+      && mv -f "$df.$$.tmp" "$df" 2>/dev/null || rm -f "$df.$$.tmp"
+  '
+  if command -v flock >/dev/null 2>&1; then
+    flock "$lockf_path" /bin/sh -c "$updater" sh "$deadline_file" "$prev" "$now" 2>/dev/null || true
+  elif [ -x /usr/bin/lockf ]; then
+    /usr/bin/lockf -k "$lockf_path" /bin/sh -c "$updater" sh "$deadline_file" "$prev" "$now" 2>/dev/null || true
+  else
+    /bin/sh -c "$updater" sh "$deadline_file" "$prev" "$now" 2>/dev/null || true
+  fi
+}
 PING=(ssh -o BatchMode=yes -o ConnectTimeout=20 -o ControlMaster=no -o ControlPath=none)
 
 # kill_tree <pid>: it and everything under it, all found before any is
@@ -487,14 +535,44 @@ watched() {
   pid=$!
   (
     misses=0
+    prev="$(date +%s)"
     while :; do
       for _ in $(seq 1 $((PING_SECS * 5))); do
         kill -0 "$pid" 2>/dev/null || exit 0
-        [ "$(date +%s)" -lt "$DEADLINE" ] || { kill_tree "$pid"; exit 2; }
+        now="$(date +%s)"
+        if [ $((now - prev)) -gt 15 ]; then
+          # Machine slept (e.g. lid closed while traveling): credit only the
+          # non-overlapping sleep gap and reset ping misses for Wi-Fi wake.
+          credit_sleep "$prev" "$now"
+          misses=0
+        fi
+        prev="$now"
+        [ "$now" -lt "$(read_deadline)" ] || { kill_tree "$pid"; exit 2; }
         sleep 0.2
       done
-      if timed $((PING_SECS + 20)) "${PING[@]}" "$host" true </dev/null >/dev/null 2>&1; then misses=0
-      else misses=$((misses + 1)); fi
+      kill -0 "$pid" 2>/dev/null || exit 0
+      ping_start="$(date +%s)"
+      if [ $((ping_start - prev)) -gt 15 ]; then
+        credit_sleep "$prev" "$ping_start"
+        misses=0
+      fi
+      prev="$ping_start"
+      [ "$ping_start" -lt "$(read_deadline)" ] || { kill_tree "$pid"; exit 2; }
+      if timed $((PING_SECS + 20)) "${PING[@]}" "$host" true </dev/null >/dev/null 2>&1; then
+        ping_ok=1
+      else
+        ping_ok=0
+      fi
+      ping_end="$(date +%s)"
+      if [ $((ping_end - ping_start)) -gt $((PING_SECS + 35)) ]; then
+        credit_sleep "$ping_start" "$ping_end"
+        misses=0
+      elif [ "$ping_ok" = 1 ]; then
+        misses=0
+      else
+        misses=$((misses + 1))
+      fi
+      prev="$ping_end"
       [ "$misses" -lt "$PING_MISSES" ] || { kill_tree "$pid"; exit 1; }
     done
   ) &
@@ -529,7 +607,6 @@ over_time() {
 }
 
 ARGS=()
-SHOTS=""
 ONLY=""
 PART=""
 QUICK=0
@@ -537,9 +614,9 @@ RUNNER_ONLY=0
 ALL=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    --shots)
-      case "$2" in /*) SHOTS="$2" ;; *) SHOTS="$PWD/$2" ;; esac
-      shift ;;
+    --shots|--app)
+      echo "$1 was the Swift Mac app's, which was deleted on 2 Dec 2026." >&2
+      exit 2 ;;
     --quick) QUICK=1; ARGS+=("$1") ;;
     --runner) QUICK=1; RUNNER_ONLY=1; ARGS+=("$1") ;;
     --all) ALL=1; ARGS+=("$1") ;;
@@ -564,25 +641,16 @@ files_ok=1
 
 # Whether a Linux host can run this: only the runner's, Convex's and the
 # website's checks, so --quick, nothing changed under ios/ (ThreadbearKit's
-# tests), app/ or dock/ (the Mac app's release build) or the mock runner
-# (its Swift tests, which check.sh runs whenever it or they change:
-# swift-freeze.sh --mock-tests), and something changed (with nothing,
-# check.sh itself or --all, it runs everything), no shots. What the GPUI
-# app shares with the Swift app (shared/'s art and Pele) is outside app/
-# since 21 Nov 2026 and doesn't build the frozen Swift app, so it can go to
-# Linux.
+# tests), and something changed (with nothing, check.sh itself or --all, it
+# runs everything). (The Swift Mac app's release build and its mock runner
+# tests went with app/ and dock/, 2 Dec 2026.)
 linux_ok=0
-MOCK_TESTS="$("$ROOT/scripts/swift-freeze.sh" --mock-tests 2>/dev/null | head -1)"
-[ -n "$MOCK_TESTS" ] || MOCK_TESTS='^$'
-if [ "$QUICK" = 1 ] && [ "$ALL" = 0 ] && [ -z "$SHOTS" ] && [ -s "$changed" ] \
-  && ! grep -qE '^ios/|^check\.sh$' "$changed" && ! grep -E '^(app|dock)/' "$changed" >/dev/null \
-  && ! grep -E "$MOCK_TESTS" "$changed" >/dev/null; then linux_ok=1; fi
-# (grep to /dev/null, not -q: -q closing the pipe early fails grep -v under
-# pipefail, and a big change would have looked like none.)
+if [ "$QUICK" = 1 ] && [ "$ALL" = 0 ] && [ -s "$changed" ] \
+  && ! grep -qE '^ios/|^check\.sh$|^runner/(scripts/[^/]*\.(mjs|sh)$|launch\.mjs$|launcher/|test/deploy/|src/(convex-admin|platform|rpc-auth|safe-git|secure-url|startup-env|system-tools|trusted-fs)\.ts$)' "$changed"; then linux_ok=1; fi
 # --runner is only Node, whatever changed: the runner's self-update sends
 # it from a clone on main, where nothing has, and with Tinker Desk away a
 # Linux host should still take it rather than this Mac (Codex, 9 Nov).
-if [ "$RUNNER_ONLY" = 1 ] && [ -z "$SHOTS" ]; then linux_ok=1; fi
+if [ "$RUNNER_ONLY" = 1 ]; then linux_ok=1; fi
 # --only names the steps that run, so what changed doesn't decide it: a
 # Linux host can take it when every step named is one it runs in --quick
 # (the Node, site and cargo ones; none of the Swift ones). tb land runs what
@@ -593,8 +661,8 @@ if [ "$RUNNER_ONLY" = 1 ] && [ -z "$SHOTS" ]; then linux_ok=1; fi
 # and with --only it only forces the steps named (Codex's review, 17 Nov).
 # check.sh --part reads this line too (keep it one line, in single quotes):
 # its Linux half runs exactly these, its Mac half the rest.
-LINUX_STEPS='^(runner typecheck|app tools parse|convex typecheck|web typecheck|web tests|lint|site build|feature pairing|features typecheck|runner unit tests|desktop format|desktop lint|desktop core tests|desktop app check|desktop app check \(as installed\)|[a-z ]+ packages)$'
-if [ -n "$ONLY" ] && [ "$QUICK" = 1 ] && [ -z "$SHOTS" ]; then
+LINUX_STEPS='^(runner typecheck|mock runner parse|convex typecheck|web typecheck|web tests|lint|site build|feature pairing|features typecheck|runner unit tests|desktop format|desktop lint|desktop core tests|desktop app check|desktop app check \(as installed\)|[a-z ]+ packages)$'
+if [ -n "$ONLY" ] && [ "$QUICK" = 1 ]; then
   linux_ok=1
   only_rest="$ONLY;"
   while [ -n "$only_rest" ]; do
@@ -604,15 +672,15 @@ if [ -n "$ONLY" ] && [ "$QUICK" = 1 ] && [ -z "$SHOTS" ]; then
   done
 fi
 # The Linux half of a split check runs only what a Linux host can.
-if [ "$PART" = linux ] && [ "$QUICK" = 1 ] && [ -z "$SHOTS" ]; then linux_ok=1; fi
+if [ "$PART" = linux ] && [ "$QUICK" = 1 ]; then linux_ok=1; fi
 # Why it needs a Mac, for the message when only Linux hosts answered.
 MAC_WHY="it isn't --quick"
 if [ "$QUICK" = 1 ]; then
-  if [ -n "$SHOTS" ]; then MAC_WHY="--shots"
-  elif [ -n "$ONLY" ]; then MAC_WHY="--only names a step that needs one"
+  if [ -n "$ONLY" ]; then MAC_WHY="--only names a step that needs one"
   elif [ "$ALL" = 1 ]; then MAC_WHY="--all"
   elif [ ! -s "$changed" ]; then MAC_WHY="nothing changed from main, so it runs everything"
-  else MAC_WHY="it changes ios/, app/, dock/ or check.sh"; fi
+  elif grep -qE '^ios/|^check\.sh$' "$changed"; then MAC_WHY="it changes ios/ or check.sh"
+  else MAC_WHY="it changes runner deploy files"; fi
 fi
 
 # The disk a run wants free on its host. On 7 Nov Tinker Desk fell under 1 GiB
@@ -935,8 +1003,14 @@ take_copylock() {
   else /usr/bin/lockf -k "$1" /bin/sh -c "$hold" sh "$ready" "$$" "$release" & fi
   holder=$!
   # Waiting for another check from this checkout counts towards MAX_SECS too.
+  local cl_prev="$(date +%s)" cl_now
   until [ -e "$ready" ] || ! kill -0 "$holder" 2>/dev/null; do
-    if [ "$(date +%s)" -ge "$DEADLINE" ]; then kill_tree "$holder"; wait "$holder" 2>/dev/null; holder="" release=""; over_time busy; fi
+    cl_now="$(date +%s)"
+    if [ $((cl_now - cl_prev)) -gt 15 ]; then
+      credit_sleep "$cl_prev" "$cl_now"
+    fi
+    cl_prev="$cl_now"
+    if [ "$cl_now" -ge "$(read_deadline)" ]; then kill_tree "$holder"; wait "$holder" 2>/dev/null; holder="" release=""; over_time busy; fi
     sleep 0.2
   done
   # The helper gone with no ready file never had the lock (a lock file it
@@ -962,6 +1036,7 @@ finish() {
   drop_copylock
   [ -z "$sentinels" ] || rm -rf "$sentinels"
   [ -z "$split_dir" ] || rm -rf "$split_dir"
+  [ -z "$deadline_dir" ] || rm -rf "$deadline_dir"
 }
 trap finish EXIT
 # A signal stops everything this started, the ssh to the check host among
@@ -1043,7 +1118,7 @@ names_linux_step() {
 # can_split: a --quick run that needs a Mac and has steps a Linux host can
 # take. Not --shots (Desk Runner's), not --runner (all Linux), not a half.
 can_split() {
-  [ -z "$PART" ] && [ "$QUICK" = 1 ] && [ "$RUNNER_ONLY" = 0 ] && [ -z "$SHOTS" ] && [ "$linux_ok" = 0 ] && names_linux_step
+  [ -z "$PART" ] && [ "$QUICK" = 1 ] && [ "$RUNNER_ONLY" = 0 ] && [ "$linux_ok" = 0 ] && names_linux_step
 }
 # host_os <host>: what the probe says it runs, or nothing.
 host_os() {
@@ -1055,7 +1130,7 @@ host_os() {
 # kept in <out file> and shown marked, its exit in <out file>.code.
 half() {
   (
-    env -u THREADBEAR_CHECK_PREFER THREADBEAR_CHECK_BUSY_EXIT="$SPLIT_BUSY" ${5:+"THREADBEAR_CHECK_MAX_SECS=$5"} \
+    env -u THREADBEAR_CHECK_PREFER THREADBEAR_CHECK_BUSY_EXIT="$SPLIT_BUSY" ${deadline_file:+"THREADBEAR_CHECK_DEADLINE_FILE=$deadline_file"} ${5:+"THREADBEAR_CHECK_MAX_SECS=$5"} \
       /bin/bash "$ROOT/scripts/check-remote.sh" "$2" ${ARGS[@]+"${ARGS[@]}"} --part "$3" </dev/null 2>&1
     echo "$?" >"$4.code"
   ) | tee "$4" | LC_ALL=C awk -v p="[$1] " '{ print p $0; fflush() }'
@@ -1075,7 +1150,7 @@ split_run() {
   echo "Splitting this check: the steps that need no Mac run on $lh, the ones that need a Mac on $mh, at the same time."
   # Each half gets what's left of this run's MAX_SECS, not a whole one of
   # its own from when it starts (Codex's review).
-  c=$((DEADLINE - $(date +%s)))
+  c=$(( $(read_deadline) - $(date +%s) ))
   [ "$c" -ge 1 ] || over_time busy
   half "no Mac" "$lh" linux "$sd/linux" "$c" &
   lpid=$!
@@ -1087,7 +1162,7 @@ split_run() {
   # No Linux host could take its half (gone, out of room): the Mac hosts
   # can run it too, after their own half, rather than nothing pass. Not for
   # a pair, where each step goes back only to where it ran.
-  c=$((DEADLINE - $(date +%s)))
+  c=$(( $(read_deadline) - $(date +%s) ))
   if [ -z "$PAIR_L" ] && couldnt_run "$lfirst" && [ "$c" -ge 1 ]; then
     echo "No host of $lh could take the half that needs no Mac, so it runs on $mh as well."
     half "no Mac" "$mh" linux "$sd/linux" "$c" &
@@ -1291,20 +1366,11 @@ while :; do
   fi
 
   ARGS=(${BASE_ARGS[@]+"${BASE_ARGS[@]}"})
-  remote_shots=""
-  [ -z "$SHOTS" ] || { remote_shots="$remote_base/shots-$id"; ARGS+=(--shots "$remote_shots"); }
 
   quoted=""
   for a in ${ARGS[@]+"${ARGS[@]}"}; do quoted+=" $(printf '%q' "$a")"; done
   inner="/bin/bash $(printf '%q' "$remote_run/scripts/check-remote.sh") --on-host $id$quoted"
-  # The design screenshots go through Desk Runner, which has Screen Recording
-  # there; over plain ssh they'd be drawn in-process, with the sidebar's
-  # glass a flat fill.
   guard_pid=-
-  if [ -n "$SHOTS" ]; then
-    guard_pid="$BASE_REL/check-$id.pid"
-    inner="\$HOME/.local/bin/desk $(printf '%q' "perl -e 'setpgrp(0, 0); exec @ARGV' /bin/bash $(printf '%q' "$remote_run/scripts/check-remote.sh") --on-host $id --pidfile $guard_pid$quoted")"
-  fi
   # Under hangup-guard.sh, so the check stops there when this does, or when
   # `watched` gives up on the host, rather than running on with the host's
   # lock (13 Nov, remote.sh's run that went on recording on Tinker Desk). Its
@@ -1448,10 +1514,6 @@ fi
 watched "$HOST" "${SSH[@]}" "$HOST" "rm -rf '$remote_base/kept-$id' '$remote_run'" 2>/dev/null
 [ -n "$(ls -A "$local_logs")" ] || rmdir "$local_logs"
 
-if [ -n "$SHOTS" ]; then
-  mkdir -p "$SHOTS"
-  watched "$HOST" rsync -a -e "${SSH[*]}" "$HOST:$remote_shots/" "$SHOTS/" >/dev/null && watched "$HOST" "${SSH[@]}" "$HOST" "rm -rf '$remote_shots'"
-fi
 # Last, so it's the line read: what a full disk breaks often looks nothing like
 # one (a CodeSign error, 7 Nov).
 if [ "${DISK_OUT:-0}" = 1 ]; then

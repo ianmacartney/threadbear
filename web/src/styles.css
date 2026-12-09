@@ -102,6 +102,8 @@ code, pre { font-family: var(--mono); font-size: 13px; }
 /* ---- sign-in and error pages */
 .signin { max-width: 440px; margin: 12vh auto; padding: 0 24px; text-align: center; }
 .signin h1 { margin: 12px 0 8px; font-size: 22px; }
+.signin-actions { margin: 16px 0; }
+.signin-actions .btn { text-decoration: none; }
 .signin code { background: var(--code); border-radius: 5px; padding: 1px 5px; }
 
 /* ---- Markdown, everywhere */
@@ -379,6 +381,27 @@ button.fold:hover > svg:last-child, button.fold:focus-visible > svg:last-child {
 .msg.user { display: flex; flex-direction: column; align-items: flex-end; }
 .msg.user .md { background: var(--bubble); border-radius: 14px; padding: 8px 13px; max-width: min(85%, 600px); }
 .msg .origin { font-size: 12px; color: var(--faint); margin-bottom: 3px; }
+/* A schedule's message: a card on the left with a clock and its name, as on the Mac and the phones. */
+.msg.schedule-card { border: 1px solid var(--line-strong); border-radius: 10px; padding: 10px 14px; }
+.schedule-card-head { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--faint); margin-bottom: 4px; }
+.schedule-card-head svg { width: 12px; height: 12px; flex: none; }
+.schedule-card-head.fold-back, .msg .origin.fold-back { display: flex; align-items: center; gap: 5px; background: none; border: none; padding: 1px 4px; margin-left: -4px; margin-right: -4px; border-radius: 4px; font: inherit; font-size: 12px; color: var(--faint); cursor: pointer; text-align: left; }
+.msg .origin.fold-back { margin-bottom: 3px; }
+.fold-back:hover { background: var(--hover); }
+.fold-back svg { width: 11px; height: 11px; flex: none; }
+/* A schedule's or another thread's message, folded to one line until it's clicked (App.tsx FoldedLine). */
+/* 6px wider than the column each side, so its words line up with the messages' and the hover fill stands out. */
+.messages .folded-msg { width: auto; max-width: 772px; margin-inline: max(-6px, calc((100% - 772px) / 2)); }
+.folded-msg { display: flex; align-items: center; min-width: 0; height: 28px; padding: 0 6px; border-radius: 6px; font-size: 14px; color: var(--muted); white-space: nowrap; cursor: pointer; user-select: none; }
+.folded-msg:hover { background: var(--hover); }
+.folded-msg:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.folded-msg-icon { flex: none; width: 22px; display: flex; align-items: center; color: var(--faint); }
+.folded-msg-icon svg { width: 13px; height: 13px; }
+.folded-msg-name { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; }
+.folded-msg .thread-chip { padding: 0 5px; border-radius: 5px; background: var(--accent-soft); color: var(--link); text-decoration: none; line-height: 20px; }
+.folded-msg a.thread-chip:hover { text-decoration: underline; }
+.folded-msg-gist { min-width: 0; margin-left: 6px; overflow: hidden; text-overflow: ellipsis; }
+.folded-msg-chev { flex: none; width: 11px; height: 11px; margin-left: 3px; color: var(--faint); }
 .meta { font-size: 12.5px; color: var(--faint); margin-top: -6px; }
 /* The line a thread writes when its login runs out and it moves to another
    or waits for room: quiet and centred, as on the Mac. */
@@ -400,6 +423,36 @@ button.fold:hover > svg:last-child, button.fold:focus-visible > svg:last-child {
 .facts dt { color: var(--faint); }
 .facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .block h2 { font-size: 13px; font-weight: 600; color: var(--muted); margin: 0 0 6px; }
+.tasks-count { margin-left: 8px; font-weight: 400; color: var(--faint); }
+.tasks-problem { display: flex; align-items: center; gap: 6px; margin: 0 0 6px; font-size: 13px; color: var(--red); }
+.tasks-problem .clear { display: grid; place-items: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--faint); }
+.tasks-problem .clear svg { width: 10px; height: 10px; }
+.task-new { margin: 2px 0 4px; }
+.task-new-left { flex: none; font-size: 11px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.task-row.pending { opacity: 0.6; }
+.task-group-head { display: flex; align-items: center; gap: 6px; width: 100%; padding: 12px 0 4px; border: 0; background: none; font-size: 12px; color: var(--faint); text-align: left; }
+.task-group-head .tasks-heading { font-weight: 600; color: var(--muted); }
+.task-group-head > svg { width: 10px; height: 10px; transition: transform 0.15s; }
+.task-group.folded .task-group-head > svg { transform: rotate(-90deg); }
+.task-list { list-style: none; margin: 0; padding: 0; }
+.task-row { display: flex; align-items: center; gap: 8px; padding: 0 6px; border-radius: 5px; }
+.task-row:hover { background: var(--hover); }
+.task-tick { display: grid; place-items: center; width: 18px; height: 18px; flex: none; padding: 0; border: 0; background: none; }
+.task-tick:disabled { opacity: 1; }
+.task-body { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 5px 0; color: var(--text); }
+a.task-body:hover { text-decoration: none; }
+.task-n { flex: none; width: 34px; font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.task-title { flex: 1; min-width: 0; font-size: 14px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.task-title.closed { color: var(--faint); text-decoration: line-through; }
+.task-thread { flex: none; max-width: 160px; font-size: 12px; color: var(--accent); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.task-owner { flex: none; max-width: 80px; font-size: 12px; color: var(--faint); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.task-mark { display: grid; place-items: center; width: 13px; height: 13px; flex: none; border-radius: 50%; border: 1.5px solid var(--muted); font-size: 9px; font-weight: 700; line-height: 1; color: var(--muted); }
+.task-mark.needsYou { border-color: var(--orange); background: var(--orange); color: var(--bg); }
+.task-mark.doing { border-color: var(--accent); background: linear-gradient(90deg, var(--accent) 50%, transparent 50%); color: var(--text); }
+.task-mark.waiting { border-color: var(--faint); color: var(--faint); opacity: 0.6; }
+.task-mark.done, .task-mark.dropped { border: 0; background: var(--accent); color: #fff; }
+.task-mark.dropped { background: var(--faint); }
+.task-mark svg { width: 9px; height: 9px; }
 .prompt { background: var(--bubble); border-radius: 12px; padding: 10px 14px; font-size: 14px; }
 .meters { display: flex; flex-direction: column; gap: 14px; }
 .meter { display: flex; flex-direction: column; gap: 5px; }
@@ -804,3 +857,11 @@ a.lab-review-head:hover { color: var(--muted); }
 .rb-entry svg { width: 12px; height: 12px; opacity: 0.6; }
 .rb-entry:hover { background: var(--rb-hover); }
 .rb-list .rb-problem .btn { color: var(--text); }
+
+.app-frame { display: flex; flex-direction: column; height: 100%; }
+.app-frame > .shell { flex: 1; min-height: 0; height: auto; }
+.access-banners { display: flex; flex-direction: column; flex: none; }
+.access-banner { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 14px; background: var(--accent-soft); border-bottom: 1px solid var(--line); font-size: 13px; }
+.access-banner-text { flex: 1; min-width: 160px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.access-banner-actions { display: flex; gap: 6px; flex: none; }
+.access-banner-error { padding: 6px 14px; font-size: 12.5px; color: var(--red); background: var(--bg); border-bottom: 1px solid var(--line); }

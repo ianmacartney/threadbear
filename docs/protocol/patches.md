@@ -66,7 +66,12 @@ the transcript on every press. A panel needs a
 panel: rows drawn natively, with no page to serve. `{threadId}` in a
 panel's `url` is the id of the thread it's shown beside, filled in by
 the runner in each thread's summary (`http://127.0.0.1:6427/?thread={threadId}`),
-so the page can tell which thread it's in. A link in a `url` panel's page
+so the page can tell which thread it's in. A panel's `url` can also be a
+function, called with the same context as `when` (see "Live state") each
+time the patches are read, that returns the page for that thread: a dev
+server's port for each worktree, say. Until it answers, and whenever it
+throws or gives something that isn't a page, the panel isn't sent, and
+the patch's `liveError` says why. A link in a `url` panel's page
 to another site (another scheme, host or port) opens as a link from a
 highlight does, not over the page, and the app pauses a web panel's sound
 and video while it's out of sight.
@@ -84,16 +89,16 @@ and video while it's out of sight.
 `items` gets `{ cwd, threadId, thread, sh }`, where `sh(command)` runs a command
 in `cwd` through a login shell and resolves with what it printed (it
 rejects on a non-zero exit, and on output over 16 MB rather than hand
-back part of it). For a project's patch trusted by its hash,
-`sh` runs from the folder holding `.threadbear/` instead, and only what
-trusting it covers (see "Trusting a folder's patches"); `cwd` is still
+back part of it). For a project's patch,
+`sh` runs from the folder holding `.threadbear/` instead, and only scripts
+approved with it (see "Trusting a repo's patches"); `cwd` is still
 where the thread is. It returns `PanelItem`s (or a promise of
 them). Give rows a `section` to group them under headings (rows of one
 section next to each other, in the order you want the groups), and a
 `trailing` for a date or count at the end of the line. A panel can have an `icon`, an SF Symbol name for its button on
 the rail. A hook is a command the runner runs by itself, so in a
 project's patch it's one script in the repo and plain words (see
-"Trusting a folder's patches"):
+"Trusting a repo's patches"):
 
 ```ts
   hooks: [
@@ -165,10 +170,13 @@ the pane that's open by default rather than only on the rail.
 ```
 
 **Tool patches.** A patch with `appliesTo` (a name glob, or a list of
-them, like `"*.tandem"`) belongs to a tool, not a place. It applies to a
-thread only where a folder from the thread's own up to home (else from
-one of its projects' folders) holds a matching name, and runs in that
-folder, whichever folder the patch file came from. Besides the usual
+them, like `"*.tandem"`; a hidden name like `.storybook` matches only a
+glob that starts with a dot) belongs to a tool, not a place. It applies to a
+thread only where a folder from the thread's own up to (not including) home
+(else from one of its projects' folders) holds a matching name, and runs in
+that folder, whichever folder the patch file came from; home itself is
+skipped so user-level tool config like `~/.storybook` doesn't match every
+thread or shadow a project's own. Besides the usual
 places, the runner looks for tool patches in the `.threadbear/patches/`
 of every project's folders, so a tool's repo can carry its patch: Tandem's
 lives in Tandem's repo, and any video folder with a `.tandem` file gets
@@ -207,7 +215,13 @@ dashboards of two of a project's folders, each get their folder's name
 after it (`Convex · web`, or `Convex · apps/web` when the folder names are
 the same too), so their tabs and rail buttons say which is which. A
 file whose export doesn't fit is listed in `patches` with an `error` and
-gives nothing. A project's file only loads once it's trusted (below).
+gives nothing. A project's file only loads once you've trusted its
+repo's patches, once, like installing an editor extension: later edits
+and pulls load without asking, and an agent below Full access can't
+change them (see "Trusting a repo's patches"). It may import only files
+in its own `.threadbear` folder and Node's built-ins (`node:fs`), so put
+shared helpers in `.threadbear/patches/` (a file there that isn't a
+patch, such as `lib/x.ts`), not elsewhere in the repo or in a package.
 
 ### The Convex panel
 

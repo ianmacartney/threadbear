@@ -10,7 +10,7 @@ import { ErrorCode, LIMITS, RpcError } from '../protocol.ts';
 import type { ThreadRecord } from '../store.ts';
 import { expandHome, peekRunnerJson } from '../config.ts';
 import { isDirectory } from '../fsutil.ts';
-import { ceilingMode, LOWERED_SINCE, raises } from '../access.ts';
+import { ceilingMode, higherMode, LOWERED_SINCE, raises } from '../access.ts';
 import { standInFor } from '../pools.ts';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -23,9 +23,27 @@ import { newRuntime } from './runtime.ts';
 import { providerInfo, providerName } from '../providers.ts';
 import { cutSafely } from '../safe-cut.ts';
 import type { Spare } from './warm-start.ts';
+import { heldMode } from './outside.ts';
 
 // What a box's thread says when it was made again (boxThreadLost).
 export const BOX_THREAD_LOST_NOTE = "This thread's earlier messages are gone: its last cloud machine stopped before it saved them. It carries on here in a fresh copy of the repo.";
+
+// The most access a new thread may have when its first message reaches
+// its agent (runner/ceiling.ts), kept on its record so a queue, a restart
+// or a handover keeps it too (Daybreak finding 224, 2 Dec 2026: an Ask
+// thread's child raised to Full while its worktree was made got the Ask
+// thread's words at Full). Another thread's: what that thread had as it
+// asked (creatorMode), or the child's own mode if Mike allowed more on a
+// card; with no creatorMode (another Mac's thread asked), the child's own
+// mode, as for one another Mac's thread asked for (fromThread). A
+// schedule's: the mode it starts the thread at, as its maker was allowed
+// to set it. Mike's own and the runner's: none.
+export function startCeiling(params: { origin?: MessageOrigin; startedBy?: ThreadStartedBy; creatorMode?: PermissionMode; fromThread?: true }, mode: PermissionMode): { scheduleStartCeiling?: PermissionMode } {
+  const own = ceilingMode(mode);
+  if (params.creatorMode !== undefined) return { scheduleStartCeiling: higherMode(ceilingMode(params.creatorMode), own) };
+  if (params.fromThread || params.origin === 'schedule' || params.startedBy?.kind === 'thread' || params.startedBy?.kind === 'schedule') return { scheduleStartCeiling: own };
+  return {};
+}
 
 export type CreateThreadParams = {
   text: string;
@@ -66,10 +84,18 @@ export type CreateThreadParams = {
   // The CLI the app had started ahead of it (threads.warm,
   // runner/warm-start.ts): the thread is made under its id.
   warmId?: string;
+  // Its first message is another thread's words though no startedBy says
+  // so: a create relayed from the main Mac for one of its threads
+  // (sync.ts). Held to the new thread's own mode (startCeiling).
+  fromThread?: true;
+  // Its first message is outside content (an email) with nobody watching:
+  // held back until Mike writes there (runner/outside.ts). A thread that
+  // a held-back one starts is held back too.
+  outside?: string;
 };
 
 export const newThreadsPart = {
-  create(this: Runner, params: CreateThreadParams): { thread: ThreadSummary; turnId: string } {
+  create(this: Runner, params: CreateThreadParams, { probed }: { probed?: ReadonlySet<string> } = {}): { thread: ThreadSummary; turnId: string } {
     if (!params.text && !params.images?.length && !params.videos?.length) throw new RpcError(ErrorCode.badParams, 'text or images required');
     checkImages(params.images ?? []);
     checkVideos(params.videos ?? []);
@@ -82,13 +108,19 @@ export const newThreadsPart = {
       for (const p of projectIds) projects.get(p);
     }
     const warmId = params.id === undefined && !projectIds.length ? params.warmId : undefined;
-    const { st, notes, loginNote, spare } = this.makeThread(params, warmId);
+    const { st, notes, loginNote, spare } = this.makeThread(params, warmId, probed);
     if (params.starred) st.rec.starredAt = this.isoNow();
     if (spare) this.cli(st, { kind: 'claim', spare });
     if (projectIds.length) this.projects!.changeMembership(st.rec.id, { add: projectIds, by: 'mike' });
+    const by = params.startedBy;
+    // Started (or its schedule made or changed) by a thread outside content
+    // holds back: it starts held back too (runner/outside.ts).
+    const starters = [by?.threadId ?? (by?.kind === 'schedule' ? by.scheduledBy : undefined), ...(by?.kind === 'schedule' ? (by.editedBy ?? []) : [])];
+    const outside = params.outside ?? starters.map((id) => (id ? this.threads.get(id)?.rec.outside?.source : undefined)).find(Boolean);
     const turnId = this.sendTo(st, params.text ?? '', params.images ?? [], {
       origin: params.origin, wakeReason: params.wakeReason, scheduleId: params.scheduleId,
       ceiling: st.rec.scheduleStartCeiling,
+      ...(outside ? { outside } : {}),
       ...(params.videos?.length ? { videos: params.videos } : {}),
     });
     // Under the first turn, so they read as part of starting it.
@@ -143,8 +175,19 @@ export const newThreadsPart = {
   checkCreator(this: Runner, threadId: string | undefined, creatorMode: PermissionMode | undefined): void {
     if (!threadId || creatorMode === undefined) return;
     const st = this.threads.get(threadId);
-    const now = st && !st.rt.deleted ? (st.rec.permissionMode ?? 'ask') : (this.modeElsewhere?.(threadId) ?? 'ask');
+    const now = st && !st.rt.deleted ? heldMode(st.rec) : (this.modeElsewhere?.(threadId) ?? 'ask');
     if (raises(ceilingMode(creatorMode), ceilingMode(now))) throw new RpcError(ErrorCode.notAllowed, LOWERED_SINCE);
+  },
+
+  // A thread's send_message, allowed at `mode` (runner.ts SendOptions
+  // sender): lowered since, refused here as it's queued (finding 226). On a
+  // draining runner a sender it doesn't know is the primary's, sending to a
+  // thread it still has, and was checked there just before; on the primary
+  // one it doesn't know (deleted meanwhile) counts as Ask, as for a creator.
+  checkSender(this: Runner, sender: { threadId: string; mode: PermissionMode }): void {
+    const st = this.threads.get(sender.threadId);
+    const now = st && !st.rt.deleted ? heldMode(st.rec) : (this.modeElsewhere?.(sender.threadId) ?? (this.draining ? undefined : 'ask'));
+    if (now !== undefined && raises(ceilingMode(sender.mode), ceilingMode(now))) throw new RpcError(ErrorCode.notAllowed, LOWERED_SINCE);
   },
 
   // Box mode: the box's thread never reached it. Its last box stopped
@@ -242,17 +285,19 @@ export const newThreadsPart = {
     scheduleId?: string;
     worktree?: boolean;
     startedBy?: ThreadStartedBy;
+    creatorMode?: PermissionMode;
+    fromThread?: true;
     detached?: boolean;
     coordinatorHelperFor?: string;
     id?: string;
     keepPick?: boolean;
-  }, warmId?: string): { st: ThreadState; notes: string[]; loginNote?: string; spare?: Spare } {
+  }, warmId?: string, probed?: ReadonlySet<string>): { st: ThreadState; notes: string[]; loginNote?: string; spare?: Spare } {
     // A request waiting for model catalogs can try again with the warm CLI.
     const warm = warmId && this.spare?.id === warmId && !this.threads.has(warmId) ? this.spare : undefined;
     let draft;
     try {
       this.checkAccepting();
-      draft = this.draftRecord(params, warm);
+      draft = this.draftRecord(params, warm, probed);
     } catch (e) {
       if (!(e instanceof ModelListsPending)) this.claimSpare(warm?.id)?.session.kill();
       throw e;
@@ -297,10 +342,12 @@ export const newThreadsPart = {
     scheduleId?: string;
     worktree?: boolean;
     startedBy?: ThreadStartedBy;
+    creatorMode?: PermissionMode;
+    fromThread?: true;
     detached?: boolean;
     coordinatorHelperFor?: string;
     id?: string;
-  }, ids?: { id: string; sessionId: string }): { rec: ThreadRecord; account: Account; poolId?: string; notes: string[]; loginNote?: string } {
+  }, ids?: { id: string; sessionId: string }, probed?: ReadonlySet<string>): { rec: ThreadRecord; account: Account; poolId?: string; notes: string[]; loginNote?: string } {
     // A box runs one thread (docs/virtual-runners.md, decision 1): only that
     // one, once, under its own id. Anything else asks the main Mac
     // (create_thread from a box files a request, as from any runner key).
@@ -320,7 +367,7 @@ export const newThreadsPart = {
     let usesFallback = false;
     const modelFallback = Boolean(params.origin === 'schedule' && params.poolId && params.model && params.modelFallback && !accountId);
     if (accountId === undefined && (params.poolId !== undefined || !peekRunnerJson(this.cfg.home).defaults?.keepAccount)) {
-      const picked = this.pickForNew({ poolId: params.poolId, cwd, model, modelFallback, provider: params.provider, onlyProvider: params.onlyProvider });
+      const picked = this.pickForNew({ poolId: params.poolId, cwd, model, modelFallback, provider: params.provider, onlyProvider: params.onlyProvider, probed });
       if (picked) {
         ({ poolId, accountId } = picked);
         usesFallback = picked.useDefaultModel === true;
@@ -361,7 +408,7 @@ export const newThreadsPart = {
       accountId,
       ...(poolId ? { poolId } : {}),
       ...(poolId && modelFallback ? { modelFallback: true as const } : {}),
-      ...(poolId && modelFallback ? { scheduleStartCeiling: ceilingMode(permissionMode) } : {}),
+      ...startCeiling(params, permissionMode),
       provider: account.provider,
       // None named: runner.json's default (a new install's is auto), else full.
       permissionMode,

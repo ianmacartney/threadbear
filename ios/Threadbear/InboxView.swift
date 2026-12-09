@@ -8,6 +8,8 @@ struct InboxView: View {
     /// What Back has popped, for a swipe left on a thread (PageSwipe.swift).
     @State private var forward = ForwardStack()
     @State private var composing = false
+    @State private var projectsShown = false
+    @State private var projectShown: ProjectTarget?
     @State private var composeText = ""
     @State private var hibernateTarget: PhoneThread?
     @State private var renameTarget: PhoneThread?
@@ -45,6 +47,49 @@ struct InboxView: View {
                                 .foregroundStyle(.secondary)
                         } footer: {
                             Text("Anything you send waits until it's back.")
+                        }
+                    }
+                    if !model.artifactAccessRequests.isEmpty {
+                        Section {
+                            ForEach(model.artifactAccessRequests.prefix(4)) { req in
+                                let resolving = model.resolvingAccessRequests[req.id]
+                                VStack(alignment: .leading, spacing: 10) {
+                                    Label(req.headline, systemImage: "globe")
+                                        .font(.subheadline.weight(.medium))
+                                    HStack(spacing: 8) {
+                                        Button {
+                                            model.resolveArtifactAccessRequest(req, makePublic: true)
+                                        } label: {
+                                            if resolving == true {
+                                                ProgressView().controlSize(.small)
+                                            } else {
+                                                Text("Make public")
+                                            }
+                                        }
+                                        .buttonStyle(.borderedProminent)
+                                        .controlSize(.small)
+                                        .disabled(resolving != nil)
+                                        Button {
+                                            model.resolveArtifactAccessRequest(req, makePublic: false)
+                                        } label: {
+                                            if resolving == false {
+                                                ProgressView().controlSize(.small)
+                                            } else {
+                                                Text("Ignore")
+                                            }
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                        .disabled(resolving != nil)
+                                    }
+                                }
+                                .padding(.vertical, 4)
+                            }
+                            if let err = model.accessRequestError {
+                                Text(err)
+                                    .font(.caption)
+                                    .foregroundStyle(.red)
+                            }
                         }
                     }
                     if query.trimmingCharacters(in: .whitespaces).isEmpty, !model.starting.isEmpty {
@@ -106,6 +151,13 @@ struct InboxView: View {
                             Image(systemName: "line.3.horizontal")
                         }
                     }
+                    if model.hasProjectTasks {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button { projectsShown = true } label: { Image(systemName: "square.stack") }
+                                .accessibilityLabel("Projects")
+                                .accessibilityHint("Each project's State and tasks")
+                        }
+                    }
                     ToolbarItem(placement: .topBarTrailing) {
                         Button { composing = true } label: { Image(systemName: "square.and.pencil") }
                             .accessibilityLabel("New thread")
@@ -115,6 +167,19 @@ struct InboxView: View {
                     if model.opensSettingsAtLaunch || model.opensRunnerOrderAtLaunch {
                         model.opensSettingsAtLaunch = false
                         settingsOpen = true
+                    }
+                }
+                .sheet(isPresented: $projectsShown) {
+                    ProjectsList { id in path.append(id) }
+                }
+                // `-ThreadbearProject <projectId>`: start with its sheet open, for screenshots.
+                .sheet(item: $projectShown) { target in
+                    ProjectSheet(target: target) { id in path.append(id) }
+                }
+                .onAppear {
+                    let args = ProcessInfo.processInfo.arguments
+                    if projectShown == nil, let i = args.firstIndex(of: "-ThreadbearProject"), i + 1 < args.count {
+                        projectShown = ProjectTarget(runnerId: "", projectId: args[i + 1])
                     }
                 }
                 .sheet(isPresented: $composing, onDismiss: {
@@ -196,7 +261,11 @@ struct InboxView: View {
                 }
                 .onChange(of: model.openThreadId, initial: true) { _, id in
                     guard let id else { return }
-                    path = [id]
+                    if id.hasPrefix("artifact-access-") {
+                        path = []
+                    } else {
+                        path = [id]
+                    }
                     model.openThreadId = nil
                 }
                 // `-ThreadbearScrollTo`: once the rows are there.

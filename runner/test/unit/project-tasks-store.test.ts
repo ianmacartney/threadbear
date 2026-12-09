@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { tmpDir } from '../helpers/tmp.ts';
-import { ProjectTaskStore, taskMethods, type ProjectTask, type TasksSource } from '../../src/project-tasks-store.ts';
+import { ProjectTaskStore, drainTaskMethods, taskMethods, type ProjectTask, type TasksSource } from '../../src/project-tasks-store.ts';
+import { taskRouter } from '../../src/handover.ts';
+import { ErrorCode, RpcError } from '../../src/protocol.ts';
 import { taskLines } from '../../src/threadbear-mcp.ts';
 import { FakeClock } from '../../src/clock.ts';
 import { nullLogger } from '../../src/log.ts';
@@ -423,4 +425,145 @@ test('list_tasks nests subtasks under their parent and marks questions', () => {
   assert.match(text, /^#1 Parent \(todo · Wayne\)$/m);
   assert.match(text, /^ {2}#2 Which way\? \(question · todo\)$/m);
   assert.match(text, /Options: Left \| Right/);
+});
+
+test('a thread finishing on a runner that is handing over changes tasks on the new one', async () => {
+  const primary = make();
+  const old = make();
+  const mine = old.store.create({ projectId: 'p1', title: 'Made before the handover', by: 'agent' });
+  old.store.freeze();
+  const theirs = primary.store.create({ projectId: 'p1', title: 'On the new runner', by: 'agent' });
+  // Not yet connected to the new runner: try again shortly.
+  let link: { call: <T>(method: string, params?: Record<string, unknown>) => Promise<T> } | undefined;
+  const tasks = taskRouter(old.store, () => link, { draining: () => true });
+  // Reads use this runner's last copy meanwhile.
+  await assert.rejects(tasks.create({ projectId: 'p1', title: 'Too soon', by: 'agent' }), /starting its new runner/);
+  assert.deepEqual((await tasks.list({ projectId: 'p1' })).map((t) => t.id), [mine.id]);
+  // Connected: the calls go across as drain.tasks, the maker kept.
+  const methods = drainTaskMethods(primary.store);
+  const wire = <T>(v: unknown): T => JSON.parse(JSON.stringify(v)) as T;
+  link = { call: async <T>(method: string, params: Record<string, unknown> = {}) => wire<T>(await methods[method](wire(params))) };
+  assert.deepEqual((await tasks.list({ projectId: 'p1' })).map((t) => t.id), [theirs.id]);
+  assert.equal((await tasks.find('#1', 'p1'))?.id, theirs.id);
+  assert.equal((await tasks.find(theirs.id))?.id, theirs.id);
+  assert.equal(await tasks.find('#9', 'p1'), undefined);
+  assert.equal((await tasks.list()).length, 1);
+  const made = await tasks.create({ projectId: 'p1', title: 'Added late', by: 'agent', threadId: 'th1' });
+  assert.equal(primary.store.get(made.id)?.by, 'agent');
+  assert.equal((await tasks.update(theirs.id, { state: 'dropped' })).state, 'dropped');
+  assert.equal(primary.store.get(theirs.id)?.state, 'dropped');
+  // The old copy is left alone, and still refuses a direct write.
+  assert.equal(old.store.get(mine.id)?.title, 'Made before the handover');
+  assert.throws(() => old.store.update(mine.id, { state: 'done' }), /handing over/);
+  // A rollback to an older release as the new runner.
+  link = { call: async () => { throw new RpcError(ErrorCode.methodNotFound, 'Unknown method drain.tasks'); } };
+  await assert.rejects(tasks.update(theirs.id, { state: 'todo' }), /older release/);
+  // Or still starting: reads use the old copy, changes wait.
+  link = { call: async () => { throw new RpcError(ErrorCode.busy, 'starting'); } };
+  assert.deepEqual((await tasks.list({ projectId: 'p1' })).map((t) => t.id), [mine.id]);
+  await assert.rejects(tasks.update(theirs.id, { state: 'todo' }), /starting/);
+  assert.equal((await tasks.find('#1', 'p1'))?.id, mine.id);
+  // Not draining: this runner's own store.
+  const here = taskRouter(primary.store, () => undefined, { draining: () => false });
+  assert.equal((await here.find('#1', 'p1'))?.id, theirs.id);
+});
+
+test('drain.tasks reads its arguments as the tools would, and the maker is always the agent', () => {
+  const { store } = make();
+  const m = drainTaskMethods(store)['drain.tasks'];
+  assert.throws(() => m({ op: 'create', args: [{ projectId: 'p1', title: 'x', state: 'invalid' }] }), /state must be one of/);
+  assert.throws(() => m({ op: 'constructor', args: [] }), /has no constructor/);
+  assert.throws(() => m({ op: 'heard', args: [[]] }), /has no heard/);
+  const made = (m({ op: 'create', args: [{ projectId: 'p1', title: 'Forged', by: 'you' }] }) as { result: ProjectTask }).result;
+  assert.equal(made.by, 'agent');
+  assert.throws(() => m({ op: 'update', args: [made.id, { type: 'bug' }] }), /type must be one of/);
+  assert.equal((m({ op: 'find', args: ['#9', 'p1'] }) as { result: unknown }).result, null);
+  // The store itself refuses what Convex would, whoever calls it.
+  assert.throws(() => store.create({ projectId: 'p1', title: 'x', state: 'nope' as never, by: 'agent' }), /state must be one of/);
+  assert.throws(() => store.create({ projectId: 'p1', title: 'x', by: 'robot' as never }), /by must be one of/);
+  assert.throws(() => store.create({ projectId: 'p1', title: 'x', by: undefined as never }), /by must be one of/);
+  assert.throws(() => store.create({ projectId: 'p1', title: 'x', by: 'agent', owner: { kind: 'person' } as never }), /needs a name/);
+});
+
+// Daybreak 231 (the fix's reviews): Convex answering `full` keeps the task
+// here and sends it again later, rather than losing it to the next update.
+test("a task Convex has no room for stays here and goes up once there's room", async () => {
+  const cx = fakeConvex();
+  let full = true;
+  const post = cx.source.post;
+  cx.source.post = async (kind, fn, args) => {
+    const a = args as unknown as Put;
+    if (full && !a.adopt) return a.tasks.map(({ task }) => ({ id: task.id, full: true }));
+    return post(kind, fn, args);
+  };
+  const { store } = make({ source: () => cx.source });
+  store.start();
+  await settle();
+  const t = store.create({ projectId: 'p1', title: 'No room yet', by: 'agent' });
+  await settle();
+  const calls = cx.calls.length;
+  cx.notify();
+  await settle();
+  assert.equal(store.get(t.id)?.title, 'No room yet', 'kept through an update from Convex');
+  assert.equal(cx.calls.length, calls, 'not sent again straight away');
+  full = false;
+  await store.flush();
+  await settle();
+  assert.equal(cx.rows.get(t.id)?.title, 'No room yet');
+  store.stop();
+});
+
+test("parents that go round in a loop (written elsewhere) are refused, not walked for ever", async () => {
+  const cx = fakeConvex();
+  const { store } = make({ source: () => cx.source });
+  store.start();
+  await settle();
+  const a = store.create({ projectId: 'p1', title: 'A', by: 'agent' });
+  const b = store.create({ projectId: 'p1', title: 'B', by: 'agent' });
+  await settle();
+  cx.rows.set(a.id, { ...cx.rows.get(a.id)!, parentId: b.id, rev: 9 });
+  cx.rows.set(b.id, { ...cx.rows.get(b.id)!, parentId: a.id, rev: 9 });
+  cx.notify();
+  await settle();
+  assert.throws(() => store.create({ projectId: 'p1', title: 'C', by: 'agent', parentId: a.id }), /loop/);
+  assert.doesNotThrow(() => store.update(a.id, { state: 'dropped' }));
+  store.stop();
+});
+
+test("a write past what Convex keeps of a runner's tasks is refused here, so the agent hears", async () => {
+  const { store } = make();
+  const big = 'x'.repeat(1_900);
+  assert.throws(() => {
+    for (let i = 0; i < 4_000; i++) store.create({ projectId: 'p1', title: `T${i}`, details: big, by: 'agent' });
+  }, /MB in all/);
+});
+
+test("over the byte cap (rows from elsewhere), a write that shrinks still goes and one that grows doesn't", async () => {
+  const cx = fakeConvex();
+  const { store } = make({ source: () => cx.source });
+  store.start();
+  await settle();
+  const first = store.create({ projectId: 'p1', title: 'Seed', by: 'agent' });
+  await settle();
+  const seed = cx.rows.get(first.id)!;
+  for (let i = 0; i < 400; i++) cx.rows.set(`t_big${String(i).padStart(5, '0')}`, { ...seed, id: `t_big${String(i).padStart(5, '0')}`, number: i + 2, details: 'd'.repeat(1990), options: Array.from({ length: 8 }, () => ({ label: 'l'.repeat(240), does: 'x'.repeat(1000) })) });
+  cx.notify();
+  await settle();
+  assert.throws(() => store.update('t_big00000', { details: 'd'.repeat(2000) }), /MB in all/);
+  assert.doesNotThrow(() => store.update('t_big00001', { details: null }));
+  assert.throws(() => store.create({ projectId: 'p1', title: 'One more', by: 'agent', details: 'x' }), /MB in all/);
+  store.stop();
+});
+
+test("dropping a task whose subtask would go over a task's size once closed is refused, not left to stall the queue", () => {
+  const { store } = make();
+  const parent = store.create({ projectId: 'p1', title: 'Parent', by: 'agent' });
+  const opts = Array.from({ length: 8 }, () => ({ label: '漢'.repeat(240), does: '漢'.repeat(640) }));
+  const child = store.create({ projectId: 'p1', title: 'Child', by: 'agent', parentId: parent.id, options: opts });
+  const size = () => Buffer.byteLength(JSON.stringify(store.get(child.id)));
+  // Filled to just under a task's 24 KB (the edit's own rev and updatedAt included).
+  store.update(child.id, { details: '漢'.repeat(Math.floor((24 * 1024 - 20 - size()) / 3)) });
+  assert.ok(size() > 24 * 1024 - 30 && size() <= 24 * 1024, `child is ${size()} bytes`);
+  assert.throws(() => store.update(parent.id, { state: 'dropped' }), /bytes in all/);
+  assert.equal(store.get(parent.id)!.state, 'todo', 'nothing changed');
 });

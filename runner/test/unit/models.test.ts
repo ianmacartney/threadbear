@@ -196,17 +196,18 @@ test('settings: experiments lists each with its switch, and update saves only kn
   assert.ok(listed.length > 0);
   // Every experiment file shows, so a new one needs nothing in the app.
   assert.deepEqual(listed.map((x) => x.id), EXPERIMENTS.map((x) => x.id));
+  const other = EXPERIMENTS.find((x) => x.id !== 'nestedThreads')!.id;
   assert.equal(listed.find((x) => x.id === 'nestedThreads')?.on, true);
-  assert.equal(listed.find((x) => x.id === 'mailWatch')?.on, false);
+  assert.equal(listed.find((x) => x.id === other)?.on, false);
   assert.ok(listed.every((x) => x.name && x.does), 'each has a name and what it does');
-  const r = s.methods['settings.update']({ experiments: { mailWatch: true } }) as { settings: any };
-  assert.equal(r.settings.experiments.find((x: any) => x.id === 'mailWatch').on, true);
-  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).experiments, { nestedThreads: true, mailWatch: true }, 'the others are kept');
+  const r = s.methods['settings.update']({ experiments: { [other]: true } }) as { settings: any };
+  assert.equal(r.settings.experiments.find((x: any) => x.id === other).on, true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).experiments, { nestedThreads: true, [other]: true }, 'the others are kept');
   assert.equal(s.published.at(-1)?.method, 'settings.updated');
-  for (const bad of [{ experiments: { nope: true } }, { experiments: { mailWatch: 'yes' } }, { experiments: [] }, { experiments: null }]) {
+  for (const bad of [{ experiments: { nope: true } }, { experiments: { [other]: 'yes' } }, { experiments: [] }, { experiments: null }]) {
     assert.throws(() => s.methods['settings.update'](bad), (e: RpcError) => e.code === ErrorCode.badParams, JSON.stringify(bad));
   }
-  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).experiments, { nestedThreads: true, mailWatch: true }, 'a refused update changed nothing');
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).experiments, { nestedThreads: true, [other]: true }, 'a refused update changed nothing');
 });
 
 test('settings: keeping the Mac awake is on until turned off, and only a Mac shows it', () => {
@@ -404,9 +405,95 @@ test('titles: cleanTitle tidies what a model says', () => {
   assert.equal(cleanTitle('\n**Debug flaky CI**\nextra'), 'Debug flaky CI');
   assert.equal(cleanTitle('Fix the upload test — a short thread about CI'), 'Fix the upload test');
   assert.equal(cleanTitle('Fix README typo "directons"'), 'Fix README typo "directons"', 'quotes inside stay');
+  // Label prefixes copied from TITLE_PROMPT's examples.
+  assert.equal(cleanTitle('Thread title: Threadbear PR 140 email from Michael Lip'), 'Threadbear PR 140 email from Michael Lip');
+  assert.equal(cleanTitle('Thread title: Title bar drag moves panel instead'), 'Title bar drag moves panel instead');
+  assert.equal(cleanTitle("Slack thread title: Gautam's new security scans review"), "Gautam's new security scans review");
+  assert.equal(cleanTitle('Threadbear title: TikTok bookmark to thread'), 'TikTok bookmark to thread');
+  assert.equal(cleanTitle('Screenshot title: Cmd+Shift+4 not saving screenshots'), 'Cmd+Shift+4 not saving screenshots');
+  assert.equal(cleanTitle('Suggested thread title: "Fix the build."'), 'Fix the build');
+  assert.equal(cleanTitle('**Thread title:** Fix the build'), 'Fix the build');
+  assert.equal(cleanTitle('**Thread title**: Fix the build'), 'Fix the build');
+  assert.equal(cleanTitle('**"Thread title: Fix the build"**'), 'Fix the build');
+  assert.equal(cleanTitle('**Thread title: Fix the build**'), 'Fix the build');
+  assert.equal(cleanTitle('"Thread title: Fix the build."'), 'Fix the build');
+  assert.equal(cleanTitle('Thread title:'), '');
   // Rambling or cut off by the token limit: no title, so the first line stays.
   assert.equal(cleanTitle('x'.repeat(80)), '');
   assert.equal(cleanTitle('Adding Cmd plus and Cmd minus zoom shortcuts to the whole Threadbear window'), '');
+});
+
+test('titles: cleanTitle rejects prompt-echo and meta-responses without dropping real titles', () => {
+  // Exact 6d241620 prompt echo and variants.
+  for (const bad of [
+    'Reply with the title only, for the first message',
+    'Title: "Reply with the title only, for the first message."',
+    'Reply with the title only',
+    'Respond with only the title',
+    'Return the title only',
+    'Only output the title',
+    'Just return the title',
+    'The title only',
+    'Title only',
+    '2 to 6 words saying what the thread is about',
+    'What this thread is about',
+    'You name threads in Threadbear',
+    'Never mention titles or threads',
+    'Here is the title',
+    "Here's the title: Fix the build",
+    'Sure, here is a suggested title:',
+    'Title for the first message',
+    'A short title for this thread',
+    'Thread title',
+    'No title',
+    'No title needed',
+    'Untitled',
+    'Untitled thread',
+    'N/A',
+    "I can't generate a title",
+    'Cannot name this thread',
+    'Please provide a message',
+    'No message provided',
+  ]) {
+    assert.equal(cleanTitle(bad), '', `expected reject: ${bad}`);
+  }
+
+  // Legitimate titles mentioning threads, titles, replies, or first messages stay.
+  for (const good of [
+    'Fix garbled thread titles from inline chips',
+    'Thread title UI: rename and project icons',
+    'Fix thread title: wrap long lines',
+    'Panel title hover tooltip for detach',
+    'Title lab weekly',
+    'Review: Threadbear Title: Why changes take all day',
+    'Idea: suggest folder and effort from the first message',
+    'Add timestamp for the first message',
+    'Compact sidebar: show title only',
+    'Reply to Auth v2 video comment',
+    'Reply with a title when saving drafts',
+    'Limit summaries to 2 to 6 words',
+    'Return the title when header is missing',
+    'Fix empty message crash',
+  ]) {
+    assert.equal(cleanTitle(good), good, `expected keep: ${good}`);
+  }
+});
+
+test('titles: prompt-echo from model keeps the clean titleFrom fallback', async () => {
+  let reply = 'Reply with the title only, for the first message';
+  const models = { generate: async () => ({ ok: true as const, value: reply, model: HAIKU }) };
+  const h = makeHarness(undefined, {}, { models });
+  const text = 'Hey, for the Earshot app, it seems to quite frequently freeze';
+  const id = h.runner.create({ text, accountId: 'claude-3' }).thread.id;
+  await tick();
+  assert.equal(h.runner.get(id).title, titleFrom(text));
+
+  // Still on the fallback, so a later retitle retries and strips any label prefix.
+  reply = 'Thread title: Earshot app UI freezes';
+  const res = await h.runner.retitle({});
+  assert.equal(res.threads.length, 1);
+  assert.equal(res.threads[0]?.to, 'Earshot app UI freezes');
+  assert.equal(h.runner.get(id).title, 'Earshot app UI freezes');
 });
 
 test('titles: titleFrom and askedLine strip leading media markers and unwrap thread/Notion mentions', () => {

@@ -1,11 +1,13 @@
-// CEF's sandbox is off (Mike's choice, docs/gpui-port.md). Notice a stale
+// Chromium's browser process runs unsandboxed (docs/gpui-port.md, "Chromium's
+// sandbox"; its helpers are sandboxed once the runtime is in the app's
+// bundle). Notice a stale
 // pin even when nobody remembers to check. This never installs a runtime.
 import path from 'node:path';
 import fs from 'node:fs';
 import type { Clock, TimerHandle } from '../clock.ts';
 import { atomicWriteFileSync, readJsonSync } from '../fsutil.ts';
 
-export const PIN = '156.0.31+ge603d97+chromium-156.0.8078.100';
+export const PIN = '158.0.7+g8900448+chromium-158.0.8127.108';
 export const DAY_MS = 24 * 60 * 60_000;
 const INDEX = 'https://cef-builds.spotifycdn.com/index.json';
 // crates.io's sparse index entry for the `cef` crate (tauri-apps/cef-rs): a
@@ -140,7 +142,7 @@ export class WebRuntimeUpdates {
     const next = !bindings ? "Ask your agent to update Threadbear's web runtime."
       : waiting ? `Waiting on cef-rs to support ${latest}.`
       : `Ask your agent to update it to ${s.bindings}, the newest cef-rs supports.`;
-    return { line: `Web runtime: CEF ${pin} is over two weeks behind stable ${latest}. ${next} Chromium's sandbox is off.`, waiting };
+    return { line: `Web runtime: CEF ${pin} is over two weeks behind stable ${latest}. ${next} Chromium's browser process isn't sandboxed.`, waiting };
   }
 
   start(): void {

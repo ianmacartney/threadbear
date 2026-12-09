@@ -86,6 +86,11 @@ export const Search = () => (
     <path d="m10.4 10.4 3.8 3.8" />
   </svg>
 );
+export const Plus = () => (
+  <svg {...base}>
+    <path d="M8 3v10M3 8h10" />
+  </svg>
+);
 export const Close = () => (
   <svg {...base}>
     <path d="m4 4 8 8M12 4l-8 8" />
@@ -156,6 +161,13 @@ export const Clock = () => (
   <svg {...base}>
     <circle cx="8" cy="8" r="6" />
     <path d="M8 4.5V8l2.5 1.5" />
+  </svg>
+);
+// Another thread's message: an arrow turning down and right, as the Mac's
+// arrow.turn.down.right.
+export const TurnDownRight = () => (
+  <svg {...base}>
+    <path d="M3.5 2.5v5a2.5 2.5 0 0 0 2.5 2.5h7M10 7l3 3-3 3" />
   </svg>
 );
 export const Stack = () => (

@@ -15,7 +15,7 @@ Feature: Settings
 
   # Windows and Linux have no menu bar, so About Threadbear sits at the foot
   # of Settings' sections there. macOS keeps it in the app menu (menus.feature).
-  @settings.window @mac-pending @swift-pending
+  @settings.window @mac-pending
   Scenario: Settings opens About Threadbear where there's no menu bar
     When I open Settings
     And I press "About Threadbear" in Settings
@@ -23,20 +23,29 @@ Feature: Settings
 
   # A scripted Swift app's arrow keys go only to a text box (`arrow`), so the
   # list's arrows are checked on the GPUI app.
-  @settings.window @swift-pending
+  @settings.window
   Scenario: Up and down move through Settings' sections
     When I open Settings
     And I press the down arrow in Settings
-    Then Settings shows "models"
+    Then Settings shows "appearance"
     When I press the down arrow in Settings
-    Then Settings shows "pools"
+    Then Settings shows "notifications"
     When I press the up arrow in Settings
-    Then Settings shows "models"
+    Then Settings shows "appearance"
+
+  @settings.window
+  Scenario: Searching Settings finds sections across tabs and jumps straight to them
+    When I open Settings
+    And I search Settings for "quiet"
+    Then Settings search lists "Quiet inbox"
+    When I press "Open Notifications settings" in Settings
+    Then Settings shows "notifications"
+    And Settings search is empty
 
   # The Swift app's Settings is an AppKit form: a scripted click on one of its
   # controls starts a tracking loop that waits for a real mouse-up, so the
   # command never answers. Those scenarios are driven on the GPUI app only.
-  @settings.general @swift-pending
+  @settings.general
   Scenario: Turning off Keep the Mac awake changes the runner's setting
     When I open Settings
     Then Settings says the Mac is kept awake
@@ -44,41 +53,86 @@ Feature: Settings
     Then Settings says the Mac isn't kept awake
 
   # The Swift app is frozen, so it never gets this switch (AGENTS.md).
-  @settings.general @swift-pending
+  @settings.general
   Scenario: Turning on full sync changes the runner's setting
-    When I open Settings
+    When I open Settings on "devices"
     Then Settings says full sync is off
     When I press "Send tool output and diffs to your Convex deployment" in Settings
     Then Settings says full sync is on
 
-  @settings.general @swift-pending
+  @settings.general
   Scenario: Turning on Quiet inbox changes the runner's setting
-    When I open Settings
+    When I open Settings on "notifications"
     Then Settings says Quiet inbox is off
     When I press "Archive finished threads of yours when a model judges you didn't need to see the reply" in Settings
     Then Settings says Quiet inbox is on
 
-  @settings.models @swift-pending
+  @settings.models
   Scenario: A private folder can be taken off
     When I open Settings on "models"
     Then Settings lists the private folder "~/dev/clients/acme"
     When I press "Stop keeping this folder private" in Settings
     Then Settings lists no private folders
 
-  @settings.general @swift-pending
+  @settings.general
   Scenario: A reviewer can be taken off the list of who reviews code
-    When I open Settings
+    When I open Settings on "code-review"
     Then Settings lists the reviewers "codex, claude"
     When I press "Take Codex off the list" in Settings
     Then Settings lists the reviewers "claude"
 
+  # Add Reviewer opens the model picker every model choice opens (6 Dec 2026).
+  @settings.general
+  Scenario: A reviewer is added by picking its model
+    When I open Settings on "code-review"
+    Then Settings lists the reviewers "codex, claude"
+    When I pick "Opus 5.5" from Add Reviewer in Settings
+    Then Settings lists the reviewers "codex, claude, claude"
+
   # Appearance's accent and spacing (Mike picked them, 17 Nov). The Swift app
   # is frozen, so it never gets them (AGENTS.md).
-  @settings.general @swift-pending
+  @settings.general
   Scenario: Picking an accent and Compact spacing changes how Threadbear looks
-    When I open Settings
+    When I open Settings on "appearance"
     Then Settings says the accent is "system"
     When I press "Use Plum as the accent" in Settings
     Then Settings says the accent is "plum"
     When I press "Rows and turns closer together" in Settings
     Then Settings says the spacing is compact
+
+  @settings.general
+  Scenario: Picking a custom accent hex remembers it across preset switches and warns when low contrast
+    When I open Settings on "appearance"
+    And I press "Always dark, whatever the system is set to" in Settings
+    And I set the custom accent hex to "#E8006A"
+    Then Settings says the accent is "custom"
+    And Settings says the custom accent is "#e8006a"
+    And Settings says there is no accent contrast warning
+    When I set the custom accent hex to "not-a-hex"
+    Then Settings says the custom accent is "#e8006a"
+    When I press "Use Plum as the accent" in Settings
+    Then Settings says the accent is "plum"
+    And Settings says the custom accent is "#e8006a"
+    When I set the custom accent hex to "#111111"
+    Then Settings says there is an accent contrast warning
+
+  @settings.general
+  Scenario: Picking a background preset or custom hex applies to that look and refuses unreadable colours
+    When I open Settings on "appearance"
+    And I press "Always dark, whatever the system is set to" in Settings
+    And I press "Use Pure black as the background" in Settings
+    Then Settings says the dark background is "#000000"
+    And Settings says the window background is "#000000"
+    When I set the custom background hex to "#ffffff"
+    Then Settings says the dark background is "#000000"
+    And Settings says there is a background contrast warning
+    When I set the custom background hex to "#120c18"
+    Then Settings says the dark background is "#120c18"
+    And Settings says the window background is "#120c18"
+    And Settings says there is no background contrast warning
+    When I press "Always light, whatever the system is set to" in Settings
+    And I press "Use Paper as the background" in Settings
+    Then Settings says the light background is "#faf6ee"
+    And Settings says the window background is "#faf6ee"
+    When I press "Always dark, whatever the system is set to" in Settings
+    Then Settings says the window background is "#120c18"

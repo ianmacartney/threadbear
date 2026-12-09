@@ -59,8 +59,9 @@ export const SCANNED = ['.ts', '.mts', '.cts', '.js', '.mjs', '.cjs', '.tsx', '.
 // anything by design, and the scripts they name are hashed (namedPaths).
 // `strings`: every plain string in it, which a script's checks read for
 // paths of files it may run (script-trust.ts).
-// `packages`: the bare specifiers it imports (`zod`, `node:fs`), which are
-// hashed only when the repo commits them (tracked-packages.ts).
+// `packages`: the bare specifiers it imports (`zod`, `node:fs`). A patch
+// may import only builtins (patchHash); a script's are followed only when
+// the repo commits them (tracked-packages.ts).
 //
 // `data` and `worktree`: strings found only as fields of the default export
 // that aren't commands (patchRoles), or only as its `worktree` setup and check

@@ -234,7 +234,7 @@ fun NewThreadScreen(close: () -> Unit) {
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(colors.surfaceContainer).padding(start = 16.dp, end = 8.dp, top = 14.dp, bottom = 6.dp)) {
                 PhotoField(
                     box, "What should it do?", TextFieldLineLimits.MultiLine(4, 12),
-                    onPasteImages = if (photosOn) ({ uris -> box.add(uris.map { PhotoDecoding.fromUri(context, it, imagesOnly = true) }, model, scope) }) else null,
+                    onPasteImages = if (photosOn) ({ uris -> box.add(uris.map { PhotoDecoding.fromUri(context, it, imagesOnly = true) }, model) }) else null,
                     modifier = Modifier.padding(end = 8.dp),
                     readOnly = busy,
                     fieldModifier = Modifier.focusRequester(focus),
@@ -297,11 +297,13 @@ fun NewThreadScreen(close: () -> Unit) {
             onPickModel = { row, column, pickedProvider ->
                 val next = pickerContext.draftForPickingModel(draftSettings, row, column, pickedProvider)
                 applySettings(next)
+                val poolId = if (column == com.mikerosoft.threadbear.kit.ModelPicker.UNPOOLED_COLUMN) null else column
                 model.rememberNewThreadPicker(
-                    poolId = if (column == com.mikerosoft.threadbear.kit.ModelPicker.UNPOOLED_COLUMN) null else column,
+                    poolId = poolId,
                     provider = pickedProvider,
                     modelId = row.id,
                     effort = next.effort,
+                    folderKept = poolId?.let { pickerContext.pool(it)?.folderKept } == true,
                 )
             },
             onPickEffort = { level ->
@@ -312,6 +314,7 @@ fun NewThreadScreen(close: () -> Unit) {
                     provider = pickerContext.provider,
                     modelId = null,
                     effort = level,
+                    folderKept = pickerContext.pool?.folderKept == true,
                 )
             },
             onPickLogin = { pickedAccountId, column ->
@@ -323,6 +326,7 @@ fun NewThreadScreen(close: () -> Unit) {
                         provider = next.provider,
                         modelId = null,
                         effort = null,
+                        folderKept = pickerContext.pool(column)?.folderKept == true,
                     )
                 }
             },

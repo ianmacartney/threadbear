@@ -349,7 +349,10 @@ test('the teardown runs once per archive: a delete after it skips it, and a thre
 // script's own `./helper.sh` ran from beside the link, unhashed. (Beside
 // the repo's top it happened to be hashed anyway, which hid this from the
 // first test of it.) Setup, hooks and actions are bound the same way.
-test('a symlinked patch has its scripts followed from where they run, so a helper beside the link is hashed', async () => {
+// A patch file linked out of its `.threadbear` folder no longer loads at
+// all (patch-trust.ts, patchFolderOf), so here it's the script that's a
+// link: its `./helper.sh` still runs from beside the link.
+test('a symlinked script has what it runs followed from where it runs, so a helper beside the link is hashed; a linked patch file does not load', async () => {
   const dir = fs.realpathSync(tmpDir('tb-td-'));
   const log = path.join(dir, 'log');
   const { main } = makeRepo('');
@@ -365,7 +368,11 @@ test('a symlinked patch has its scripts followed from where they run, so a helpe
   fs.symlinkSync(path.join(main, 'nested/cleanup.sh'), path.join(main, 'sub/cleanup.sh'));
   const patch = path.join(main, 'sub/.threadbear/patches/p.ts');
   const trust = new PatchTrust();
-  trust.trustCurrent([patch]);
+  assert.deepEqual(trust.trustCurrent([patch]), [], 'a patch file linked out of its .threadbear folder');
+  assert.equal(await findWorktreePatch(path.join(main, 'sub'), dir, new Map(), undefined, trust), undefined);
+  fs.rmSync(patch);
+  fs.copyFileSync(path.join(main, 'nested/.threadbear/patches/p.ts'), patch);
+  assert.deepEqual(trust.trustCurrent([patch]), [patch]);
   const found = await findWorktreePatch(path.join(main, 'sub'), dir, new Map(), undefined, trust);
   assert.ok(found?.teardownRun && found.setupRun);
   // What runs is the helper beside the link, as the command runs there...
@@ -680,7 +687,9 @@ for (const keep of [true, false]) {
     assert.ok(made.ok);
     const w = made.worktree;
     const once = path.join(path.dirname(main), 'committed');
-    const restore = wrapGit('--is-ancestor', `"$REAL" "$@"; code=$?; if [ ! -e '${once}' ]; then touch '${once}'; echo late > '${path.join(w.path, 'late.txt')}'; "$REAL" -C '${w.path}' add late.txt; "$REAL" -C '${w.path}' commit -qm late; fi; exit $code`);
+    // The commit is another program's, so not with the cleanup's git
+    // folders (safe-git.ts points git at its copy of the repo's config).
+    const restore = wrapGit('--is-ancestor', `"$REAL" "$@"; code=$?; if [ ! -e '${once}' ]; then touch '${once}'; echo late > '${path.join(w.path, 'late.txt')}'; (unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE; "$REAL" -C '${w.path}' add late.txt && "$REAL" -C '${w.path}' commit -qm late); fi; exit $code`);
     let result;
     try {
       result = await cleanUpWorktree(w);

@@ -4,7 +4,7 @@
 // rules. Every request gets an answer: a card, a rule, or a refusal at once.
 import fs from 'node:fs';
 import path from 'node:path';
-import { canonicalPath, codeWriteNote, hasNamedStream, type CodeWrite } from '../../code-writes.ts';
+import { agentPaths, canonicalPath, codeWriteNote, hasNamedStream, inPatchFolder, PATCH_FOLDER_REFUSED, type CodeWrite } from '../../code-writes.ts';
 import type { Question } from '../../protocol.ts';
 import type { Logger } from '../../log.ts';
 import { IS_WINDOWS } from '../../platform.ts';
@@ -284,6 +284,9 @@ export type ApprovalsDeps = {
   requestQuestion(req: QuestionRequest): Promise<QuestionAnswer>;
   rules(): Iterable<string>;
   addRules(rules: string[]): void; // kept for the thread (an allowRules output)
+  // Plan first: saved Always allow rules don't apply and none are saved,
+  // so every change waits on Mike (Daybreak 232).
+  planFirst?(): boolean;
   note(text: string): void; // a system.note in the thread
   cwd(): string;
   // The folder Codex is executing the given turn in (undefined if no active
@@ -313,6 +316,9 @@ export type ApprovalsDeps = {
   // those itself, as a Claude thread on Full never asks (Ian, 13 Nov: a
   // GPT-6.1-Sol thread on Full access showed Allow and Deny for a command).
   fullAccess?(): boolean;
+  // A file change below Full access that made a folder writable for the
+  // rest of the session (its grantRoot) was accepted.
+  grantedRoot?(): void;
   coordinatorRole?: 'coordinator' | 'helper';
   checkCoordinator?(method: string, input: Record<string, unknown>): string | undefined;
 };
@@ -329,6 +335,10 @@ export class CodexApprovals {
 
   constructor(deps: ApprovalsDeps) {
     this.deps = deps;
+  }
+
+  private savedRules(): Iterable<string> {
+    return this.deps.planFirst?.() ? [] : this.deps.rules();
   }
 
   get pendingCount(): number {
@@ -446,7 +456,7 @@ export class CodexApprovals {
     const where = resolvedCwd ?? rawCwd;
     const withWhere = { ...p, cwd: where };
     const rule = stdin || network ? null : ruleFor(withWhere, where);
-    if (this.deps.fullAccess?.() || commandAllowed(withWhere, this.deps.rules(), where)) {
+    if (this.deps.fullAccess?.() || commandAllowed(withWhere, this.savedRules(), where)) {
       this.deps.reply(id, { decision: 'accept' });
       return;
     }
@@ -468,14 +478,14 @@ export class CodexApprovals {
     this.ask(
       id,
       'item/commandExecution/requestApproval',
-      { toolUseId: fromChild ? undefined : p.itemId, name: 'shell', title, input: card.input, wholeInput: input, ...(opaque ? { noReview: true as const } : {}), canAlwaysAllow: Boolean(rule) },
+      { toolUseId: fromChild ? undefined : p.itemId, name: 'shell', title, input: card.input, wholeInput: input, ...(opaque ? { noReview: true as const } : {}), canAlwaysAllow: Boolean(rule) && !this.deps.planFirst?.() },
       (a) => {
         const allow = a.decision === 'allow' || a.decision === 'allowAlways';
         if (allow && resolveCommandCwd(rawCwd, baseCwd) !== resolvedCwd) {
           this.deps.note(`The folder for "${firstLine(inner, 80) || 'this command'}" changed while it waited for an answer, so it wasn't run. The agent can ask again.`);
           return { decision: 'decline' };
         }
-        if (a.decision === 'allowAlways' && rule) this.deps.addRules([rule]);
+        if (a.decision === 'allowAlways' && rule && !this.deps.planFirst?.()) this.deps.addRules([rule]);
         return { decision: commandDecision(a) };
       },
     );
@@ -493,12 +503,19 @@ export class CodexApprovals {
       if (!boundCwd && paths.some((f) => !path.isAbsolute(f))) return 'unsure';
       return this.runsAsCode(paths, baseCwd);
     };
+    // A patch folder (any `.threadbear`) is Full access's alone to write: a
+    // trusted repo's patches load as they are (code-writes.ts).
+    if (!this.deps.fullAccess?.() && [...paths, ...(p.grantRoot ? [p.grantRoot] : [])].some((f) => agentPaths(baseCwd, f).some((g) => inPatchFolder(g)))) {
+      this.deps.note(PATCH_FOLDER_REFUSED);
+      this.deps.reply(id, { decision: 'decline' });
+      return;
+    }
     const inFolder = !fromChild && !p.grantRoot && !invalidated && Boolean(known?.length) && Boolean(inFolderPatch(paths, boundCwd));
     // A patch to a file that runs as code asks every time, past an "Always
     // allow", as does one outside the turn's folder or whose files weren't seen
     // or were invalidated (code-writes.ts).
     const code = classify();
-    if (this.deps.fullAccess?.() || (!code && inFolder && hasRule(this.deps.rules(), FILE_CHANGE_RULE))) {
+    if (this.deps.fullAccess?.() || (!code && inFolder && hasRule(this.savedRules(), FILE_CHANGE_RULE))) {
       this.deps.reply(id, { decision: 'accept' });
       return;
     }
@@ -527,7 +544,7 @@ export class CodexApprovals {
         title: code ? `${title} (${codeWriteNote(code)})` : title,
         input,
         ...(reviewed ? { wholeInput: reviewed.wholeInput } : { noReview: true as const }),
-        canAlwaysAllow: !code && inFolder,
+        canAlwaysAllow: !code && inFolder && !this.deps.planFirst?.(),
       },
       (a) => {
         const allow = a.decision === 'allow' || a.decision === 'allowAlways';
@@ -546,8 +563,10 @@ export class CodexApprovals {
             return { decision: 'decline' };
           }
         }
-        if (a.decision === 'allowAlways' && !code && !codeNow && inFolder) this.deps.addRules([FILE_CHANGE_RULE]);
-        return { decision: commandDecision(a) };
+        if (a.decision === 'allowAlways' && !code && !codeNow && inFolder && !this.deps.planFirst?.()) this.deps.addRules([FILE_CHANGE_RULE]);
+        const decision = commandDecision(a);
+        if (decision === 'accept' && p.grantRoot && !this.deps.fullAccess?.()) this.deps.grantedRoot?.();
+        return { decision };
       },
     );
   }
@@ -836,7 +855,7 @@ export class CodexApprovals {
       cwd: where,
       reason: p.reason,
     };
-    if (this.deps.fullAccess?.() || commandAllowed(asV2, this.deps.rules(), where)) {
+    if (this.deps.fullAccess?.() || commandAllowed(asV2, this.savedRules(), where)) {
       this.deps.reply(id, { decision: 'approved' });
       return;
     }
@@ -850,14 +869,14 @@ export class CodexApprovals {
     this.ask(
       id,
       'execCommandApproval',
-      { toolUseId: fromChild ? undefined : p.callId, name: 'shell', title: firstLine(asV2.command ?? '') || 'Run a command', input: card.input, wholeInput: input, ...(opaque ? { noReview: true as const } : {}), canAlwaysAllow: Boolean(rule) },
+      { toolUseId: fromChild ? undefined : p.callId, name: 'shell', title: firstLine(asV2.command ?? '') || 'Run a command', input: card.input, wholeInput: input, ...(opaque ? { noReview: true as const } : {}), canAlwaysAllow: Boolean(rule) && !this.deps.planFirst?.() },
       (a) => {
         const allow = a.decision === 'allow' || a.decision === 'allowAlways';
         if (allow && resolveCommandCwd(rawCwd, baseCwd) !== resolvedCwd) {
           this.deps.note(`The folder for "${firstLine(asV2.command ?? '', 80) || 'this command'}" changed while it waited for an answer, so it wasn't run. The agent can ask again.`);
           return { decision: { denied: { rejection: 'The folder changed while waiting for approval.' } } };
         }
-        if (a.decision === 'allowAlways' && rule) this.deps.addRules([rule]);
+        if (a.decision === 'allowAlways' && rule && !this.deps.planFirst?.()) this.deps.addRules([rule]);
         return { decision: legacyDecision(a) };
       },
     );
@@ -875,9 +894,14 @@ export class CodexApprovals {
       if (!boundCwd && allPaths.some((f) => !path.isAbsolute(f))) return 'unsure';
       return this.runsAsCode(allPaths, baseCwd);
     };
+    if (!this.deps.fullAccess?.() && allPaths.some((f) => agentPaths(baseCwd, f).some((g) => inPatchFolder(g)))) {
+      this.deps.note(PATCH_FOLDER_REFUSED);
+      this.deps.reply(id, { decision: { denied: { rejection: PATCH_FOLDER_REFUSED } } });
+      return;
+    }
     const code = classify();
     const inFolder = !fromChild && allPaths.length > 0 && Boolean(inFolderPatch(allPaths, boundCwd));
-    if (this.deps.fullAccess?.() || (!code && inFolder && hasRule(this.deps.rules(), FILE_CHANGE_RULE))) {
+    if (this.deps.fullAccess?.() || (!code && inFolder && hasRule(this.savedRules(), FILE_CHANGE_RULE))) {
       this.deps.reply(id, { decision: 'approved' });
       return;
     }
@@ -892,7 +916,7 @@ export class CodexApprovals {
     this.ask(
       id,
       'applyPatchApproval',
-      { toolUseId: fromChild ? undefined : p.callId, name: 'apply_patch', title: code ? `${title} (${codeWriteNote(code)})` : title, input, noReview: true, canAlwaysAllow: !code && inFolder },
+      { toolUseId: fromChild ? undefined : p.callId, name: 'apply_patch', title: code ? `${title} (${codeWriteNote(code)})` : title, input, noReview: true, canAlwaysAllow: !code && inFolder && !this.deps.planFirst?.() },
       (a) => {
         const allow = a.decision === 'allow' || a.decision === 'allowAlways';
         const fullAllow = Boolean(this.deps.fullAccess?.()) && a.decision === 'allow';
@@ -904,7 +928,7 @@ export class CodexApprovals {
             return { decision: { denied: { rejection: 'The patch targets changed while waiting for approval.' } } };
           }
         }
-        if (a.decision === 'allowAlways' && !code && !codeNow && inFolder) this.deps.addRules([FILE_CHANGE_RULE]);
+        if (a.decision === 'allowAlways' && !code && !codeNow && inFolder && !this.deps.planFirst?.()) this.deps.addRules([FILE_CHANGE_RULE]);
         return { decision: legacyDecision(a) };
       },
     );

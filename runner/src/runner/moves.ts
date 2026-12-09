@@ -34,6 +34,7 @@ import { fitReview, keepPictureMarkers, type MovedMedia } from '../reviews.ts';
 import { cleanUpWorktree, makeWorktree, MAIN, parseCheckouts, realpath, type WorktreeRecord } from '../worktrees.ts';
 import { runningSession } from '../cli-session.ts';
 import { writeSlot } from '../slot.ts';
+import { heldMode } from './outside.ts';
 
 // What T placed for a move, so adopting after a restart and throwing it
 // away after a failure both know (<home>/moves/<moveId>/placed.json).
@@ -181,7 +182,7 @@ function dropMovedPowers(rec: Record<string, any>): boolean {
   let changed = false;
   // agentNotice: a move's notice still waiting for the agent names the old
   // runner's folders, which aren't this one's (Codex's review, 1 Dec 2026).
-  for (const key of ['interruptedMessages', 'messageRecoveries', 'agentNotice']) {
+  for (const key of ['interruptedMessages', 'interruptedCeilings', 'messageRecoveries', 'agentNotice']) {
     if (rec[key] !== undefined) {
       delete rec[key];
       changed = true;
@@ -421,6 +422,12 @@ export function capMovedCeilings(rec: Record<string, unknown>): boolean {
       q.ceiling = 'ask';
       changed = true;
     }
+    // Nor is it Mike's own here, which would lift outside content's hold
+    // (runner/outside.ts; Codex's fourth review).
+    if (q.byOwner !== undefined) {
+      delete q.byOwner;
+      changed = true;
+    }
   }
   // Who a held report is from is that runner's word too: a thread here it
   // names doesn't vouch for it (mayPassOn), so it goes by Ask alone.
@@ -433,15 +440,24 @@ export function capMovedCeilings(rec: Record<string, unknown>): boolean {
   }
   // A wait's reply is filled in here, when the thread it waits on finishes:
   // one that came with the record is that runner's words.
-  for (const w of items('waitingOn')) {
-    if (w.by !== undefined && (w.by as { mode?: unknown } | null)?.mode !== 'ask') {
-      w.by = { mode: 'ask' };
-      changed = true;
+  for (const field of ['waitingOn', 'pendingReview'] as const) {
+    for (const w of items(field)) {
+      if (w.by !== undefined && (w.by as { mode?: unknown } | null)?.mode !== 'ask') {
+        w.by = { mode: 'ask' };
+        changed = true;
+      }
+      if (w.done !== undefined) {
+        delete w.done;
+        changed = true;
+      }
     }
-    if (w.done !== undefined) {
-      delete w.done;
-      changed = true;
-    }
+  }
+  // Its runner's carry-ons (a login or the network back, a restart) go on
+  // with what that runner sent it: Ask (Gemini's sixth review of Daybreak
+  // finding 224).
+  if (rec.carryCeiling !== 'ask') {
+    rec.carryCeiling = 'ask';
+    changed = true;
   }
   // An agent's snooze in words wakes it with them later (runner/ceiling.ts).
   const ww = rec.wakeWhen as { said?: unknown; by?: unknown } | undefined;
@@ -470,6 +486,10 @@ function sanitizeMoved(rec: Record<string, any>, atMostAsk: boolean, from: strin
   // Lists and objects the runner walks at every start in the shape it
   // expects, press notes well formed and bounded (store.ts normaliseRecord).
   let changed = normaliseRecord(rec);
+  if ('moving' in rec) {
+    delete rec.moving;
+    changed = true;
+  }
   changed = dropMovedPowers(rec) || changed;
   changed = fitMovedReviews(rec, media) || changed;
   changed = dropMovedReplyImages(rec) || changed;
@@ -791,14 +811,39 @@ export const movesPart = {
 
   // ThreadSummary.moving, and while it's set no turn starts: messages wait
   // in the queue, which moves with the thread. Cleared, or failed or
-  // cancelled (its note still showing), the queue goes on.
+  // cancelled (its note still showing), the queue goes on. Persisted while
+  // frozen so a restart mid-move cannot unfreeze S and start split-brain turns
+  // (Moves F3).
   setMoving(this: Runner, threadId: string, moving: ThreadMoving | undefined): void {
     const st = this.threads.get(threadId);
     if (!st) return;
     const was = st.rt.moving;
     st.rt.moving = moving;
+    const savedBefore = JSON.stringify(st.rec.moving);
+    if (movingFreezes(moving)) st.rec.moving = { ...moving! };
+    else delete st.rec.moving;
+    const savedChanged = JSON.stringify(st.rec.moving) !== savedBefore;
+    if (savedChanged) {
+      try {
+        this.store.save(st.rec);
+      } catch (e) {
+        this.log.warn("couldn't save a moving thread's freeze state", { threadId, error: String(e) });
+      }
+    }
     if (JSON.stringify(was) !== JSON.stringify(moving)) this.markDirty(st);
     if (movingFreezes(was) && !movingFreezes(moving)) this.kickQueue(st);
+  },
+
+  movingThreads(this: Runner): { threadId: string; moving: ThreadMoving }[] {
+    const out: { threadId: string; moving: ThreadMoving }[] = [];
+    for (const [threadId, st] of this.threads) {
+      if (movingFreezes(st.rt.moving)) out.push({ threadId, moving: st.rt.moving! });
+    }
+    return out;
+  },
+
+  hasThreadOnDisk(this: Runner, threadId: string): boolean {
+    return this.threads.has(threadId) || fs.existsSync(paths.thread(this.cfg.home, threadId));
   },
 
   // Nothing would be cut short by packing it now. Background shells are
@@ -835,7 +880,10 @@ export const movesPart = {
       ...(account?.email ? { email: account.email } : {}),
       ...(rec.model ? { model: rec.model } : {}),
       ...(rec.effort ? { effort: rec.effort } : {}),
-      permissionMode: rec.permissionMode,
+      // What its agent has now: one an email holds back goes as Auto, so
+      // the other runner, which doesn't know why, never gives it more
+      // (runner/outside.ts).
+      permissionMode: heldMode(rec),
       ...(origin ? { origin } : {}),
       ...(top ? { repoTop: own ? rec.worktree!.mainCheckout : ((await mainCheckoutOf(top)) ?? top), subdir: rel.split(path.sep).join('/') } : {}),
       worktree: own,
@@ -878,7 +926,11 @@ export const movesPart = {
     }
     if (rt.closing) await rt.closing;
     this.store.save(rec);
-    const entries = readTree(paths.thread(this.cfg.home, rec.id), 'thread', ['panels']);
+    const entries = readTree(paths.thread(this.cfg.home, rec.id), 'thread', ['panels']).map((e) => {
+      if (e.path !== 'thread/thread.json') return e;
+      const { moving: _m, ...cleanRec } = rec;
+      return { ...e, data: Buffer.from(JSON.stringify(cleanRec, null, 2)) };
+    });
     const account = this.accounts.list().find((a) => a.id === rec.accountId);
     if (rec.provider === 'claude' && rec.sessionUsed && rec.nativeSessionId && account) {
       const file = sessionTranscriptPath(account.configDir, rec.cwd, rec.nativeSessionId);
@@ -1099,6 +1151,7 @@ export const movesPart = {
         if (!(await patchMakesIn(patch.folder, plan.worktree.repo))) throw new Error(`${plan.worktree.repo} on ${this.moveRunnerName(row.to)} has no worktree patch of its own, so the thread's worktree has nowhere to go.`);
         const made = await makeWorktree({ cwd: plan.worktree.repo, threadId: row.threadId, patch, inUse: this.foldersInUse(row.threadId) });
         if (!made.ok) throw new Error(`Couldn't make the thread's worktree: ${made.reason}`);
+        this.madeFresh(made);
         placed.worktree = { ...made.worktree, movedIn: true };
         placed.patchFile = made.patchFile;
         placed.patchName = patch.patch;

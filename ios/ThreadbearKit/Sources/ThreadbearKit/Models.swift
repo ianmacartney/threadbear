@@ -621,6 +621,9 @@ public struct PhoneMessage: Codable, Sendable, Hashable, Identifiable {
     /// A Plan first plan in full (backend API 72): drawn as a plan card that
     /// opens the whole plan, never folded into the turn's working.
     public var plan: Bool
+    /// What became of that plan: "go" or "revise" (backend API 76), absent
+    /// while it waits.
+    public var planDecision: String?
     /// Which turn it's from (backend API 26), as a turn the CLI started by
     /// itself has no message to mark where it starts. Absent on older rows.
     public var turn: String?
@@ -640,7 +643,7 @@ public struct PhoneMessage: Codable, Sendable, Hashable, Identifiable {
     public var wakeReason: String?
     @FlexibleDate public var at: Date
 
-    public init(seq: Int, role: Role, text: String, origin: String? = nil, toolKind: String? = nil, summary: Bool = false, plan: Bool = false, turn: String? = nil, wokeBy: [WokeTask]? = nil, buttons: [MessageButton]? = nil, answers: [AskAnswer]? = nil, wakeReason: String? = nil, at: Date) {
+    public init(seq: Int, role: Role, text: String, origin: String? = nil, toolKind: String? = nil, summary: Bool = false, plan: Bool = false, planDecision: String? = nil, turn: String? = nil, wokeBy: [WokeTask]? = nil, buttons: [MessageButton]? = nil, answers: [AskAnswer]? = nil, wakeReason: String? = nil, at: Date) {
         self.seq = seq
         self.role = role
         self.text = text
@@ -648,6 +651,7 @@ public struct PhoneMessage: Codable, Sendable, Hashable, Identifiable {
         self.toolKind = toolKind
         self.summary = summary
         self.plan = plan
+        self.planDecision = planDecision
         self.turn = turn
         self.wokeBy = wokeBy
         self.buttons = buttons
@@ -656,7 +660,7 @@ public struct PhoneMessage: Codable, Sendable, Hashable, Identifiable {
         self._at = FlexibleDate(wrappedValue: at)
     }
 
-    private enum Keys: String, CodingKey { case seq, role, text, origin, toolKind, summary, plan, turn, wokeBy, buttons, answers, wakeReason, at }
+    private enum Keys: String, CodingKey { case seq, role, text, origin, toolKind, summary, plan, planDecision, turn, wokeBy, buttons, answers, wakeReason, at }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -671,6 +675,7 @@ public struct PhoneMessage: Codable, Sendable, Hashable, Identifiable {
         toolKind = try c.decodeIfPresent(String.self, forKey: .toolKind)
         summary = (try? c.decodeIfPresent(Bool.self, forKey: .summary)).flatMap { $0 } ?? false
         plan = (try? c.decodeIfPresent(Bool.self, forKey: .plan)).flatMap { $0 } ?? false
+        planDecision = (try? c.decodeIfPresent(String.self, forKey: .planDecision)).flatMap { $0 }
         turn = try? c.decodeIfPresent(String.self, forKey: .turn)
         wokeBy = (try? c.decodeIfPresent([WokeTask].self, forKey: .wokeBy)).flatMap { $0 }
         buttons = (try? c.decodeIfPresent([MessageButton].self, forKey: .buttons)).flatMap { $0 }
@@ -688,6 +693,7 @@ public struct PhoneMessage: Codable, Sendable, Hashable, Identifiable {
         try c.encodeIfPresent(toolKind, forKey: .toolKind)
         if summary { try c.encode(true, forKey: .summary) }
         if plan { try c.encode(true, forKey: .plan) }
+        try c.encodeIfPresent(planDecision, forKey: .planDecision)
         try c.encodeIfPresent(turn, forKey: .turn)
         try c.encodeIfPresent(wokeBy, forKey: .wokeBy)
         try c.encodeIfPresent(buttons, forKey: .buttons)
@@ -1043,7 +1049,7 @@ public enum BackendCompatibility {
     /// The newest backend API this app knows. From 2 a thread's messages come
     /// from phone:messages (every message and tool line, paged in Convex);
     /// an older backend still gets phone:thread and the runner's paging.
-    public static let currentAPIVersion = 118
+    public static let currentAPIVersion = 124
     public static let messagePagesAPIVersion = 2
     /// From 79 phone:messages gives a login's notes to an app that asks.
     public static let loginNotesAPIVersion = 79
@@ -1140,6 +1146,12 @@ public enum BackendCompatibility {
     /// From 118 cross-device user preferences sync through Convex
     /// (`phone:userPrefs`, `phone:setUserPrefs`).
     public static let userPrefsAPIVersion = 118
+    /// From 124 a project's tasks and open questions (`phone:projectTasks`,
+    /// `phone:setTaskState`), on the project sheet.
+    public static let projectTasksAPIVersion = 124
+    /// From 129 visitor access requests on private hosted HTML pages
+    /// (`phone:artifactAccessRequests`, `phone:resolveArtifactAccessRequest`).
+    public static let artifactAccessRequestsAPIVersion = 129
 
     /// The line to show, or nil when the backend is fine.
     public static func problem(_ identity: PhoneIdentity) -> String? {
@@ -1157,6 +1169,55 @@ public struct StarredModelsSnapshot: Codable, Sendable, Equatable {
     public init(models: [String], rev: Int) {
         self.models = models
         self.rev = rev
+    }
+}
+
+/// Pending visitor request group to view a private hosted HTML page (`phone:artifactAccessRequests`, API 129).
+public struct ArtifactAccessRequest: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var slug: String
+    public var title: String
+    public var pushId: String?
+    public var count: Int?
+    public var requesterName: String?
+    public var requestedAt: Double
+    public var artifactUpdatedAt: Double?
+
+    public init(id: String, slug: String, title: String, pushId: String? = nil, count: Int? = nil, requesterName: String? = nil, requestedAt: Double = 0, artifactUpdatedAt: Double? = nil) {
+        self.id = id
+        self.slug = slug
+        self.title = title
+        self.pushId = pushId
+        self.count = count
+        self.requesterName = requesterName
+        self.requestedAt = requestedAt
+        self.artifactUpdatedAt = artifactUpdatedAt
+    }
+
+    public var headline: String {
+        let total = max(1, count ?? 1)
+        let more = total - 1
+        if let who = requesterName?.trimmingCharacters(in: .whitespacesAndNewlines), !who.isEmpty {
+            if more == 0 { return "“\(who)” asked to view “\(title)”" }
+            if more == 1 { return "“\(who)” and 1 other asked to view “\(title)”" }
+            return "“\(who)” and \(more) others asked to view “\(title)”"
+        }
+        if more == 0 { return "Someone asked to view “\(title)”" }
+        return "\(total) people asked to view “\(title)”"
+    }
+}
+
+public struct ArtifactAccessResolveOutcome: Codable, Sendable, Equatable {
+    public var ok: Bool
+    public var visibility: String?
+    public var changed: Bool
+    public var error: String?
+
+    public init(ok: Bool, visibility: String? = nil, changed: Bool = false, error: String? = nil) {
+        self.ok = ok
+        self.visibility = visibility
+        self.changed = changed
+        self.error = error
     }
 }
 

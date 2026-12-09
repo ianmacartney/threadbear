@@ -35,7 +35,11 @@ large_enum_variant = "allow" # Boxing to even out variants costs an allocation f
 # top: its popup menus drawn as macOS draws its own (the tick column beside
 # the icon, the metrics, the highlight), which nothing outside the crate can
 # reach (Mike, 12 Nov: the Inbox's sort menu "not spaced properly", and no
-# tick). `git log -p desktop/vendor` shows what's ours: the first commit
+# tick). And syntect on Oniguruma's regexes, not fancy-regex's: those took
+# about 100 MB to colour TypeScript and a dozen more for every thread that
+# coloured it, so five replies streaming TypeScript fences had the app at 300
+# MB where it was under 100 with plain fences (ADEMark's A7, 1 Dec; 70 MB on
+# Oniguruma, memory-perf.ts). `git log -p desktop/vendor` shows what's ours: the first commit
 # there is the crate as published. On a gpui-kit bump, copy the new version
 # in from ~/.cargo/registry/src and put those changes back on it.
 #
@@ -61,19 +65,23 @@ large_enum_variant = "allow" # Boxing to even out variants costs an allocation f
 # And a press on a link in text sends a sheen across its words, which Mike
 # picked from four mockups (19 Nov; `text/link_glint.rs`).
 # And ScrollBounce::smooth_wheel, easing each mouse wheel scroll over a few
-# frames: Mike's Razer sends a notch as pixel scrolls 30 times a second, the
-# first 20 to 90 px, and each landed whole in one frame (27 Nov). With
-# ScrollbarHandle::jumps and note_jump, so a jump to the end, a track click,
-# a thumb drag or a selection stops what's left of it.
+# frames: Mike's wheel, smoothed by his Mikey Mouse tool, sent a notch as
+# pixel scrolls 30 times a second, the first 20 to 90 px, and each landed
+# whole in one frame (27 Nov). With ScrollbarHandle::jumps and note_jump, so
+# a jump to the end, a track click, a thumb drag or a selection stops what's
+# left of it.
 # And an input keeps a right-click to itself (`input/input.rs`): the press
 # went on to a dock panel's menu, which opened with the input's own and took
 # its focus, so nothing picked from the Mac's menu reached the box (Wayne,
 # 25 Nov; mikecann/threadbear#94).
-# And TextViewStyle's `reading_width` / `table_column_min_width` plus
-# `MarkdownNode::wide` (30 Nov): wide tables and wide Mermaid diagrams break
-# out symmetrically past the 780 pt reading column on wide windows while prose
+# And TextViewStyle's `reading_width` / `table_column_min_width` /
+# `table_scrollbar_mode` / `table_overflow_fade` plus `MarkdownNode::wide`
+# (30 Nov, 7 Dec): wide tables and wide Mermaid diagrams break out
+# symmetrically past the 780 pt reading column on wide windows while prose
 # and short tables stay centred in it, falling back to horizontal scrolling
-# with a horizontal scrollbar when the pane is narrower.
+# with an always-visible horizontal scrollbar strip below the rows, subtle
+# edge fades, Shift+wheel scrolling, and `horizontal_scroll_room` so page
+# swipes yield to overflowing tables first.
 # And an `ArrowsReachEnds` global (input/base/movement.rs), off unless an app
 # sets it: Up on a multi-line box's first row goes to the start of the text
 # and Down on its last row to the end, as Mac text views do, where the kit
@@ -127,6 +135,9 @@ gpui-base = { path = "vendor/gpui-base" }
 # key_dispatch.rs focus-interception regressions).
 # And Window::add_tooltip_exclusion records visible native child bounds
 # during prepaint; tooltip placement avoids those bounds (window.rs).
+# And TextSystem::try_font_id asks whether one family loads, without the
+# fallback stack, so gpui-component's theme no longer lists every installed
+# font at launch (text_system.rs).
 gpui-pre = { path = "vendor/gpui-pre" }
 # gpui-pre-macos 0.3.11 as published, except that with a native view inside
 # the window holding the keyboard (a web panel's page), a key without ⌘ or
@@ -136,7 +147,8 @@ gpui-pre = { path = "vendor/gpui-pre" }
 # And scroll events preserve NSEventPhase::Cancelled as TouchPhase::Cancelled,
 # report coasting momentumPhase as ScrollSource::Momentum { ended }, and mark a
 # scroll with neither phase nor momentum as ScrollSource::Wheel (events.rs):
-# Mike's Razer wheel reports pixels, so it looked like a trackpad.
+# Mike's wheel, smoothed into pixels by his Mikey Mouse tool, looked like a
+# trackpad.
 # And unknown macOS appearances (e.g. Increase Contrast high-contrast Aqua)
 # write with non-panicking writeln!(stderr) instead of println!
 # (window_appearance.rs): println! panics on a broken stdout pipe on the main
@@ -150,6 +162,13 @@ gpui-pre = { path = "vendor/gpui-pre" }
 # at once rather than at the next tick (display_link.rs's `Ticks`, window.rs's
 # `draw_after_key`). Typed letters reached the glass 10 to 24 ms sooner
 # (docs/gpui-port/perf-typing.md).
+# And for a second after a key is pressed, or till a scroll (not in full
+# screen, native or simple), a window's frames don't queue for the display's refresh
+# (`frames_queue` in window.rs, gpui-pre-apple's `set_display_sync`): each
+# replaces any not yet on screen, so a frame that missed its refresh while a
+# reply streamed no longer left every later one, typed letters included, a
+# refresh behind. Otherwise they queue as before, which keeps a scroll smooth
+# when one frame is late (docs/gpui-port/perf-typing.md).
 gpui-pre-macos = { path = "vendor/gpui-pre-macos" }
 # gpui-pre-windows 0.3.11 as published (its first commit under vendor/), except
 # that the pointer leaving the window (or a file drag leaving it) sends
@@ -161,6 +180,9 @@ gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
 # gpui-pre-apple 0.3.11 as published, except that the Metal display link asks
 # for the screen's full frame rate (display_link.rs). By default it drew at 60 on
 # Mike's 120 Hz MacBook screen, and scrolling looked juddery (25 Nov).
+# And `MetalRenderer::set_display_sync` (metal_renderer.rs) turns the layer's
+# displaySyncEnabled on or off, for gpui-pre-macos's windows to have it off
+# while typing (docs/gpui-port/perf-typing.md).
 gpui-pre-apple = { path = "vendor/gpui-pre-apple" }
 
 # Scripted screenshots run in debug apps, often at background priority. An

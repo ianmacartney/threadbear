@@ -4,7 +4,7 @@
 // installed. A scenario tagged @web-runtime gets a folder shared by them all,
 // with the pinned build installed by the first that needs it (from
 // TB_WEB_RUNTIME_ARCHIVE, the archive downloaded once, so a run doesn't fetch
-// 135 MB per scenario), unless it's @web-runtime-fresh too.
+// 141 MB per scenario), unless it's @web-runtime-fresh too.
 //
 // Only the Mac has a runtime so far: @web-prompt and @web-runtime scenarios
 // are skipped elsewhere, and @web-runtime ones on a Mac without the archive,
@@ -35,22 +35,20 @@ let shown: Sites | undefined;
 
 export async function webRuntimeSetup(tags: string[]): Promise<'skipped' | undefined> {
   const mac = process.platform === 'darwin';
-  // The GPUI app's pictures of diagrams and pages, kept on disk under the
-  // same names as the Swift app's: a folder of its own each time, or one
-  // scenario's drawing shows in the next without it being drawn.
+  // The GPUI app's pictures of diagrams and pages, kept on disk: a folder of
+  // its own each time, or one scenario's drawing shows in the next without
+  // it being drawn.
   const pictures = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-spec-rich-'));
   made.push(pictures);
   process.env.THREADBEAR_RICH_CACHE_DIR = pictures;
-  // The Swift app draws pages with WebKit: it has no runtime to need.
-  const gpui = (process.env.TB_APP ?? 'gpui') === 'gpui';
-  if (gpui && tags.includes('@web-prompt') && !mac) return 'skipped';
+  if (tags.includes('@web-prompt') && !mac) return 'skipped';
   if (tags.some((t) => t.startsWith('@panel.web') || t.startsWith('@panel.bar') || t.startsWith('@panel.convex'))) {
     shown = await startSites();
     process.env.THREADBEAR_CONVEX_EMBEDDED = shown.dashboard;
   } else {
     delete process.env.THREADBEAR_CONVEX_EMBEDDED;
   }
-  if (gpui && tags.includes('@web-runtime')) {
+  if (tags.includes('@web-runtime')) {
     if (mac && !process.env.TB_WEB_RUNTIME_ARCHIVE && process.env.GITHUB_ACTIONS === 'true') {
       throw new Error('TB_WEB_RUNTIME_ARCHIVE is unset on GitHub\'s Mac, so the @web-runtime specs would be skipped (desktop.yml sets it)');
     }

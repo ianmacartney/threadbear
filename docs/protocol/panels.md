@@ -118,11 +118,11 @@ default export says so, beside its actions:
 export default {
   worktree: {
     setup: "./scripts/setup.sh",    // run in the new worktree before the first turn; optional
-                                    // (one script and plain words: see "Trusting a folder's patches")
+                                    // (one script and plain words: see "Trusting a repo's patches")
     check: "./check.sh --quick",    // run by `tb land` before main moves; optional
     teardown: "./scripts/teardown.sh", // run in the worktree's root when the thread is archived
                                     // or deleted, before the cleanup; optional (as setup)
-    keep: ["app/.build"],           // folders inside the repo (relative, no ..) kept between threads, so a
+    keep: [".build"],               // folders inside the repo (relative, no ..) kept between threads, so a
                                     // build cache survives; optional (see below)
   },
 }
@@ -272,8 +272,7 @@ message, so a later return to the thread still shows the handoff.
 
 ### The Browser panel
 
-The Mac apps' Browser panel (Swift's `AgentBrowserPanel.swift`, GPUI's
-`desktop/gpui/src/agent_browser.rs`) uses BrowserBear's existing private Unix socket
+The desktop app's Browser panel (`desktop/gpui/src/agent_browser.rs`) uses BrowserBear's existing private Unix socket
 (`~/Library/Application Support/BrowserBear/browserbear.sock`). It lists the
 pages a thread is using, each with a still and a Show window button. It doesn't
 stream pages or send input to them (since 8 Nov 2026): the page is used in its

@@ -74,7 +74,8 @@ that has no file yet (`git tag -l 'release/*'` against `ls site/changelog`).
 3. Pictures for the highlights (below), then their `media` fields.
 4. `cd site && npm run build`, look at `/changelog` with `npm run serve`, then
    `npm run media -- upload <this>`, land the commit, `npm run deploy` from the main checkout
-   and `npm run media -- check`.
+   and `npm run media -- check`. Upload and deploy run the Wrangler `site/package-lock.json`
+   pins, never `npx`: run `npm ci` in `site/` first if they say it isn't installed.
 
 ## Making the pictures
 
@@ -102,12 +103,13 @@ as it holds Tinker Desk's build lock meanwhile.
   with yours beside it and pass that. Settle the fixtures and `--mock-env` before the first
   `start`: each `stop` frees Tinker Desk's build lock, and the next `start` can wait behind
   another thread's build.
-- The review window is a window of its own: find its id by listing windows there
-  (CGWindowListCopyWindowInfo through `~/.local/bin/desk`) and record it with
-  `record-window.swift <id> <out> <secs> --window-only`. The mock's demo reviews use the
-  account picker pictures, with real email addresses, so add a review of your own with
-  `{"cmd":"mock","method":"review","params":{"threadId":...,"review":...}}` and pictures copied to
-  the host (absolute paths there).
+- The review window is a window of its own: its number is in `film.sh do
+  '{"cmd":"window","review":"<id>"}'`, and `film.sh record <out.mov> --window <number>` records it
+  alone. The mock's demo reviews use the account picker pictures, with real email addresses, so
+  give it pictures of your own: a turns file's `threads.<id>.review` (pictures in a `mockups`
+  folder beside the file, which `film.sh start` copies over; site/scripts/clips/turns.json does
+  this), or `{"cmd":"mock","method":"review","params":{"threadId":...,"review":...}}` with
+  pictures copied to the host (absolute paths there).
 - A recording starts about three seconds after `film.sh record` returns to the background, so
   wait six or seven seconds before the first command.
 - Settings opens in a window of its own, which `film.sh record` doesn't record and scripted

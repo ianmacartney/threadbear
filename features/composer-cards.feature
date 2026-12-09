@@ -29,7 +29,7 @@ Feature: The open card in the composer
     When I send my picks
     Then the transcript shows my message "2. Check who gets the beta"
 
-  @card.somethingelse @swift-pending @windows-pending @linux-pending
+  @card.somethingelse @windows-pending @linux-pending
   Scenario: A click gets back into a Something else box after the message box had the cursor
     When I open the thread "Ship the beta to TestFlight"
     And I pick answer 0 of ask 1 on the card
@@ -38,7 +38,7 @@ Feature: The open card in the composer
     And I type "Accepted it already" where the cursor is
     Then ask 1 on the card is answered "something else: \"Accepted it already\""
 
-  @card.somethingelse @swift-pending @windows-pending @linux-pending
+  @card.somethingelse @windows-pending @linux-pending
   Scenario: Through AppKit, a click gets back into a Something else box after the message box had the keyboard
     When I open the thread "Ship the beta to TestFlight"
     And I pick answer 0 of ask 1 on the card
@@ -67,10 +67,14 @@ Feature: The open card in the composer
     Then the transcript shows my message "1. Accept the new agreement in App Store Connect"
 
   @card.collapse
-  Scenario: The card can fold to its heading
-    When I open the thread "Ship the beta to TestFlight"
-    And I press "collapse" on the card
-    Then the card in the composer says "Needs you (collapsed)"
+  Scenario: Scrolling past the open card shows a sticky bar that jumps back to it
+    When I open the thread "Morning brief"
+    And the agent there finishes a long reply that asks for a decision
+    Then the open decision card is on screen with no sticky bar
+    When I scroll to the top of the transcript
+    Then the composer shows the sticky decision bar "Decision needed: Ship the depth cutout prototype?"
+    When I click the sticky decision bar
+    Then the open decision card is on screen with no sticky bar
 
   @card.done
   Scenario: A done card offers the agent's follow-ups
@@ -89,7 +93,7 @@ Feature: The open card in the composer
   # The runner's loose-ends check (protocol "Loose ends") comes on the
   # thread's summary: the GPUI app dropped it, so its done card never said
   # "Still open" when the Swift app's did (12 Nov).
-  @card.done @swift-pending
+  @card.done
   Scenario: Archive on the done card archives straight off
     When I open the thread "Tidy the imports in the uploader"
     And I press "archive" on the card
@@ -97,7 +101,7 @@ Feature: The open card in the composer
     And the runner was told I archived "Tidy the imports in the uploader" as ""
 
   # 26 Nov: an archived thread's done card still offered Archive.
-  @card.done @swift-pending
+  @card.done
   Scenario: An archived thread's done card offers Back to Inbox
     When I open the thread "Tidy the imports in the uploader"
     And I archive the open thread
@@ -127,7 +131,7 @@ Feature: The open card in the composer
   # The Swift app swaps in the re-read list on reconnecting and resubscribes
   # an open transcript without handing it the summary's new loose ends
   # (AppModel+Connection, 12 Nov); frozen, so it stays pending there.
-  @planned.exp.looseends @swift-pending
+  @planned.exp.looseends
   Scenario: A check that finished while the app was away shows once it's back
     When I open the thread "Tidy the imports in the uploader"
     And the runner finds "2 files in the worktree aren't committed" still open on "Tidy the imports in the uploader" without saying so
@@ -135,7 +139,7 @@ Feature: The open card in the composer
     Then the app is connected again
     And the done card lists "2 files in the worktree aren't committed" as still open
 
-  @card.review @swift-pending
+  @card.review
   Scenario: Another lab's findings show in the transcript, not on the done card
     When I open the thread "Tidy the imports in the uploader"
     And the agent there finishes a turn another lab reviewed
@@ -149,14 +153,16 @@ Feature: The open card in the composer
     And the transcript's review line says "#1 fixed: Drops the session on refresh."
 
   @card.collapse
-  Scenario: Folded, the card's picks show as chips over the box, and one can be taken back
-    When I open the thread "Ship the beta to TestFlight"
+  Scenario: Scrolled away from the open card, its picks show as chips over the box and can be taken back
+    When I open the thread "Morning brief"
+    And the agent there finishes a long reply that asks for a decision
     And I pick answer 1 of ask 1 on the card
-    And I press "collapse" on the card
-    Then the box shows the picked answers "1: done"
+    Then the box shows no picked answers
+    When I scroll to the top of the transcript
+    Then the box shows the picked answers "1: Ship it"
     When I take the picked answer back
     Then the box shows no picked answers
-    And the transcript doesn't show my message "1. Accept the new agreement in App Store Connect"
+    And the transcript doesn't show my message "Ship the depth cutout prototype?"
 
   @card.somethingelse
   Scenario: A picture put in a Something else box goes with that answer
@@ -180,7 +186,7 @@ Feature: The open card in the composer
   # docs/guide.md promises a peek "in a reply or on a Needs you card's
   # buttons". The Swift app shows it too (RowRenderer's AskButton peek), but
   # its `ask` has no way to rest on one.
-  @card.needsyou @rich.linkpeek @swift-pending
+  @card.needsyou @rich.linkpeek
   Scenario: Resting on a card's link button shows where it goes
     When I open the thread "Morning brief"
     And I send "decisions"

@@ -332,8 +332,8 @@ fn lay_option(
         });
     }
     y += GAP - SHOT_GAP;
-    let words = option
-        .note
+    let said = option.words();
+    let words = said
         .as_deref()
         .filter(|n| !n.trim().is_empty())
         .map(|note| {
@@ -572,11 +572,12 @@ pub fn wheel_zoom(lines: f32) -> f32 {
 /// The log of the zoom one wheel notch gives: about 1.2 times.
 const WHEEL_STEP: f32 = 0.18;
 
-/// How much a wheel that reports pixels zooms, as Mike's Razer does: macOS
-/// sends it as many small events, 1 to 45 pixels each, so they add up rather
-/// than each counting as a notch. A notch's 20 pixels or so zoomed 1.2 times
-/// at first and Mike found it too fast (23 Nov), so it takes about 80 pixels
-/// for that now, and an event is capped at a notch's zoom.
+/// How much a wheel that reports pixels zooms, as Mike's did through his
+/// Mikey Mouse smooth-scrolling tool: macOS sends it as many small events, 1
+/// to 45 pixels each, so they add up rather than each counting as a notch. A
+/// notch's 20 pixels or so zoomed 1.2 times at first and Mike found it too
+/// fast (23 Nov), so it takes about 80 pixels for that now, and an event is
+/// capped at a notch's zoom.
 pub fn smooth_wheel_zoom(pixels: f32) -> f32 {
     if !pixels.is_finite() {
         return 1.;
@@ -1034,6 +1035,7 @@ mod tests {
     fn shot(title: Option<&str>, marks: Vec<AgentMark>) -> ReviewShot {
         ReviewShot {
             title: title.map(str::to_owned),
+            note: None,
             image: image(2200, 1520),
             media: None,
             marks,

@@ -57,8 +57,28 @@ public extension Backend {
         AsyncThrowingStream { $0.finish() }
     }
 
+    func projectTasks(runnerId: String, projectId: String) -> AsyncThrowingStream<[PhoneTask], Error> {
+        AsyncThrowingStream { $0.finish() }
+    }
+
+    func projectDetail(runnerId: String, projectId: String) -> AsyncThrowingStream<PhoneProjectDetail?, Error> {
+        AsyncThrowingStream { $0.finish() }
+    }
+
+    func setTaskState(runnerId: String, taskId: String, rev: Int, done: Bool) async throws -> Int? {
+        nil
+    }
+
     func setUserPrefs(_ patch: UserPrefsPatch, onlyIfUnset: Bool = false) async throws -> UserPrefsSnapshot {
         UserPrefsSnapshot(recentSlash: patch.recentSlash, lastPicker: patch.lastPicker, accent: patch.accent, dictationWords: patch.dictationWords, revs: [:])
+    }
+
+    func artifactAccessRequests() -> AsyncThrowingStream<[ArtifactAccessRequest], Error> {
+        AsyncThrowingStream { $0.finish() }
+    }
+
+    func resolveArtifactAccessRequest(id: String, makePublic: Bool, expectedUpdatedAt: Double?) async throws -> ArtifactAccessResolveOutcome {
+        ArtifactAccessResolveOutcome(ok: true, visibility: makePublic ? "public" : nil, changed: true)
     }
 }
 
@@ -179,6 +199,17 @@ public protocol Backend: Sendable {
     func userPrefs() -> AsyncThrowingStream<UserPrefsSnapshot?, Error>
     /// Patches cross-device user preferences (backend API 118).
     func setUserPrefs(_ patch: UserPrefsPatch, onlyIfUnset: Bool) async throws -> UserPrefsSnapshot
+    /// A project's tasks and open questions, live (`phone:projectTasks`, API 124).
+    func projectTasks(runnerId: String, projectId: String) -> AsyncThrowingStream<[PhoneTask], Error>
+    /// A project's State, live (`phone:project`).
+    func projectDetail(runnerId: String, projectId: String) -> AsyncThrowingStream<PhoneProjectDetail?, Error>
+    /// Ticks a task off or opens it again from the rev the sheet showed: the new
+    /// rev, or nil when it changed meanwhile (`phone:setTaskState`).
+    func setTaskState(runnerId: String, taskId: String, rev: Int, done: Bool) async throws -> Int?
+    /// Pending visitor requests to view private hosted HTML pages (API 129), live.
+    func artifactAccessRequests() -> AsyncThrowingStream<[ArtifactAccessRequest], Error>
+    /// Answers a pending access request (API 129).
+    func resolveArtifactAccessRequest(id: String, makePublic: Bool, expectedUpdatedAt: Double?) async throws -> ArtifactAccessResolveOutcome
 }
 
 /// The real backend: convex/phone.ts, called with the phone token.
@@ -641,11 +672,42 @@ public final class ConvexBackend: Backend, @unchecked Sendable {
         live("phone:userPrefs", [:], as: UserPrefsSnapshot?.self)
     }
 
+    public func projectTasks(runnerId: String, projectId: String) -> AsyncThrowingStream<[PhoneTask], Error> {
+        live("phone:projectTasks", ["runnerId": .string(runnerId), "projectId": .string(projectId)], as: [PhoneTask].self)
+    }
+
+    public func projectDetail(runnerId: String, projectId: String) -> AsyncThrowingStream<PhoneProjectDetail?, Error> {
+        live("phone:project", ["runnerId": .string(runnerId), "id": .string(projectId)], as: PhoneProjectDetail?.self)
+    }
+
+    public func setTaskState(runnerId: String, taskId: String, rev: Int, done: Bool) async throws -> Int? {
+        let data = try await transport.mutation("phone:setTaskState", args(["runnerId": .string(runnerId), "taskId": .string(taskId),
+            "rev": .number(Double(rev)), "state": .string(done ? "done" : "todo")]))
+        struct Answer: Decodable { var rev: Int }
+        return try Self.decode(Answer?.self, data)?.rev
+    }
+
     public func setUserPrefs(_ patch: UserPrefsPatch, onlyIfUnset: Bool = false) async throws -> UserPrefsSnapshot {
         var extra: [String: JSONValue] = ["patch": patch.toJSONValue()]
         if onlyIfUnset { extra["onlyIfUnset"] = .bool(true) }
         let data = try await transport.mutation("phone:setUserPrefs", args(extra))
         return try Self.decode(UserPrefsSnapshot.self, data)
+    }
+
+    public func artifactAccessRequests() -> AsyncThrowingStream<[ArtifactAccessRequest], Error> {
+        live("phone:artifactAccessRequests", [:], as: [ArtifactAccessRequest].self)
+    }
+
+    public func resolveArtifactAccessRequest(id: String, makePublic: Bool, expectedUpdatedAt: Double?) async throws -> ArtifactAccessResolveOutcome {
+        var extra: [String: JSONValue] = [
+            "id": .string(id),
+            "action": .string(makePublic ? "makePublic" : "ignore"),
+        ]
+        if makePublic, let expectedUpdatedAt {
+            extra["expectedUpdatedAt"] = .number(expectedUpdatedAt)
+        }
+        let data = try await transport.mutation("phone:resolveArtifactAccessRequest", args(extra))
+        return try Self.decode(ArtifactAccessResolveOutcome.self, data)
     }
 }
 

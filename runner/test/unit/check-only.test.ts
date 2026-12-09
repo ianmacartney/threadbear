@@ -5,8 +5,7 @@
 // rather than halve the group one whole check at a time (worktrees.ts,
 // findBroken; docs/thread-worktrees.md, "Finding who broke a group").
 //
-// The real check.sh in a throwaway checkout whose steps are stand-ins, as
-// check-mock-swift-tests.test.ts does it.
+// The real check.sh in a throwaway checkout whose steps are stand-ins.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -29,7 +28,6 @@ function checkout(webTest = 'true') {
   };
   const copy = (rel: string, mode?: number) => put(rel, fs.readFileSync(path.join(repo, rel), 'utf8'), mode);
   copy('check.sh', 0o755);
-  copy('scripts/swift-freeze.sh', 0o755);
   copy('runner/scripts/find-node.sh');
   copy('scripts/limit-step.mjs');
   copy('runner/test/helpers/failed-files-reporter.mjs');
@@ -37,9 +35,8 @@ function checkout(webTest = 'true') {
   put('runner/node_modules/.keep', '');
   put('runner/test/helpers/clean-env.ts', '');
   put('runner/test/unit/ok.test.ts', PASSES);
-  put('package.json', JSON.stringify({ scripts: { 'convex:typecheck': 'true', 'web:typecheck': 'true', 'web:test': webTest, lint: 'true', 'lint:files': 'true' } }));
+  put('package.json', JSON.stringify({ scripts: { 'convex:typecheck': 'true', 'web:typecheck': 'true', 'web:test': webTest, lint: 'true', 'lint:files': 'true', 'lint:mock-runner': 'true' } }));
   put('node_modules/.keep', '');
-  put('app/Tools/ok.mjs', '');
   put('mock-runner/ok.mjs', '');
   put('mock-runner/node_modules/.keep', '');
   put('desktop/.keep', '');
@@ -201,6 +198,16 @@ test('a run that is for a check host or nowhere never runs on this Mac', () => {
     assert.equal(local.status, 4, local.out);
     assert.match(local.out, /this run was only for a check host/);
     assert.doesNotMatch(local.out, /^(ok|skip|FAIL) /m);
+    // With THREADBEAR_CHECK_OFFLINE_EXIT (tb land), unreachable hosts exit with
+    // that code instead of falling back onto this Mac.
+    const offline = run(c.root, ['--quick', '--only', 'web tests'], { THREADBEAR_CHECK_HOST: 'nowhere', THREADBEAR_CHECK_OFFLINE_EXIT: '68' }, false);
+    assert.equal(offline.status, 68, offline.out);
+    assert.match(offline.out, /No check host could be reached \(nowhere\), and this landing check stays off this Mac\./);
+    assert.doesNotMatch(offline.out, /So the checks run on this Mac instead|^(ok|skip|FAIL) /m);
+    // Pre-fix tb land (THREADBEAR_CHECK_FIRST + BUSY_EXIT, no OFFLINE_EXIT) stays off this Mac too.
+    const legacyOffline = run(c.root, ['--quick', '--only', 'web tests'], { THREADBEAR_CHECK_HOST: 'nowhere', THREADBEAR_CHECK_FIRST: '1', THREADBEAR_CHECK_BUSY_EXIT: '69' }, false);
+    assert.equal(legacyOffline.status, 69, legacyOffline.out);
+    assert.doesNotMatch(legacyOffline.out, /So the checks run on this Mac instead|^(ok|skip|FAIL) /m);
     // Without it, as ever: the run comes here.
     const here = run(c.root, ['--quick', '--only', 'web tests'], { THREADBEAR_CHECK_HOST: 'nowhere', THREADBEAR_JOB_PRIORITY: 'normal' }, false);
     assert.equal(here.status, 0, here.out);

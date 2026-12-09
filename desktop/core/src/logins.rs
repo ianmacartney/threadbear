@@ -1173,6 +1173,28 @@ impl<'a> ChipSettings<'a> {
         self.resolve_picker_provider(column, picked)
     }
 
+    /// The category tab to keep when switching to `next_column` from a pool
+    /// whose active tab was `current_provider`:
+    /// - keeps `STARRED_PROVIDER` (every pool has a Starred tab);
+    /// - keeps any provider that also exists in `next_column`;
+    /// - otherwise returns `None` so `resolve_picker_provider_with_starred`
+    ///   falls back to `next_column`'s default tab.
+    pub fn provider_after_pool_switch(
+        &self,
+        next_column: &str,
+        current_provider: Option<&str>,
+    ) -> Option<String> {
+        let current = current_provider?;
+        if current == STARRED_PROVIDER {
+            return Some(STARRED_PROVIDER.to_owned());
+        }
+        let next_providers = self.picker_providers(next_column);
+        next_providers
+            .iter()
+            .any(|p| p == current)
+            .then(|| current.to_owned())
+    }
+
     /// Starred models available in `column`, preserving the order the user
     /// starred them in and skipping models whose provider isn't in `column`.
     pub fn starred_rows(&self, column: &str, starred: &[String]) -> Vec<StarredPickerRow> {
@@ -1345,6 +1367,69 @@ pub fn permission_help(mode: &str) -> &'static str {
     }
 }
 
+/// Tooltip for the permission chip while outside content holds the thread back.
+pub fn outside_permission_chip_help(outside: &crate::inbox::OutsideMark) -> &'static str {
+    let email = outside.source == "email";
+    let capped_from_full = outside.saved_mode.as_deref() == Some("full");
+    match (email, capped_from_full) {
+        (true, true) => {
+            "Held on Auto after an email. Pick Full access to lift now, or reply to return."
+        }
+        (true, false) => {
+            "Held after an email. Sends ask first until you reply or pick Full access."
+        }
+        (false, true) => {
+            "Held on Auto by outside content. Pick Full access to lift now, or reply to return."
+        }
+        (false, false) => {
+            "Held by outside content. Sends ask first until you reply or pick Full access."
+        }
+    }
+}
+
+/// Badge shown beside "Full access" in the permission menu while an outside
+/// hold is active.
+pub fn outside_full_badge(outside: &crate::inbox::OutsideMark) -> &'static str {
+    if outside.source == "email" {
+        "Lifts email hold"
+    } else {
+        "Lifts hold"
+    }
+}
+
+/// Subtitle under "Full access" in the permission menu while an outside hold
+/// is active.
+pub fn outside_full_help(outside: &crate::inbox::OutsideMark) -> &'static str {
+    let email = outside.source == "email";
+    let capped_from_full = outside.saved_mode.as_deref() == Some("full");
+    match (email, capped_from_full) {
+        (true, true) => "Held on Auto after an email. Click to lift now, or reply to return.",
+        (true, false) => "Held after an email. Click to lift the hold and switch to Full access.",
+        (false, true) => "Held on Auto by outside content. Click to lift now, or reply to return.",
+        (false, false) => {
+            "Held by outside content. Click to lift the hold and switch to Full access."
+        }
+    }
+}
+
+/// Confirmation prompt shown when lifting an outside hold while a turn is
+/// still running or waiting on a card.
+pub fn outside_lift_confirm_copy(
+    outside: &crate::inbox::OutsideMark,
+) -> (&'static str, &'static str) {
+    if outside.source == "email" {
+        (
+            "Lift the email hold now?",
+            "An email started this turn, and its agent is still working. Switching to Full access lifts the hold for this turn too.",
+        )
+    } else {
+        (
+            "Lift the hold now?",
+            "Outside content started this turn, and its agent is still working. Switching to Full access lifts the hold for this turn too.",
+        )
+    }
+}
+
 /// What tells a login apart when another of its provider has the same
 /// email (two config folders signed in to one account, issue 18): its
 /// note, else its id. None when its email is its own.
@@ -1417,6 +1502,64 @@ pub fn sign_in_label(account: &Account) -> String {
     } else {
         format!("{} ({name})", account.id)
     }
+}
+
+/// Parses the version tuple of a Codex Sol model id (`gpt-<ver>-sol`, ASCII
+/// case-insensitive), where `<ver>` is one or more dot-separated non-empty
+/// ASCII unsigned integer segments. Non-Sol and malformed ids return `None`.
+pub fn codex_sol_version(id: &str) -> Option<Vec<u64>> {
+    let lower = id.to_ascii_lowercase();
+    let ver = lower.strip_prefix("gpt-")?.strip_suffix("-sol")?;
+    if ver.is_empty() {
+        return None;
+    }
+    ver.split('.')
+        .map(|seg| {
+            if seg.is_empty() || !seg.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            seg.parse::<u64>().ok()
+        })
+        .collect()
+}
+
+/// Compares two parsed version tuples numerically with trailing-zero padding
+/// so `[6, 10] > [6, 2] > [6, 1] > [6] == [6, 0] > [5, 6]`.
+pub fn cmp_model_version(a: &[u64], b: &[u64]) -> std::cmp::Ordering {
+    let len = a.len().max(b.len());
+    for i in 0..len {
+        let av = a.get(i).copied().unwrap_or(0);
+        let bv = b.get(i).copied().unwrap_or(0);
+        match av.cmp(&bv) {
+            std::cmp::Ordering::Equal => continue,
+            ord => return ord,
+        }
+    }
+    std::cmp::Ordering::Equal
+}
+
+/// The Codex Sol version of a model choice, checking `id` first and falling
+/// back to `model`.
+pub fn choice_sol_version(choice: &ModelChoice) -> Option<Vec<u64>> {
+    codex_sol_version(&choice.id).or_else(|| codex_sol_version(&choice.model))
+}
+
+/// Selects the newest `gpt-<version>-sol` model from a Codex login's model
+/// list, breaking exact version ties by keeping the first match.
+pub fn latest_codex_sol(models: &[ModelChoice]) -> Option<&ModelChoice> {
+    let mut best: Option<(Vec<u64>, &ModelChoice)> = None;
+    for choice in models {
+        let Some(version) = choice_sol_version(choice) else {
+            continue;
+        };
+        if best
+            .as_ref()
+            .is_none_or(|(best_ver, _)| cmp_model_version(&version, best_ver).is_gt())
+        {
+            best = Some((version, choice));
+        }
+    }
+    best.map(|(_, choice)| choice)
 }
 
 #[cfg(test)]
@@ -2074,6 +2217,43 @@ mod tests {
     }
 
     #[test]
+    fn switching_pools_keeps_the_active_category_when_available() {
+        let l = logins();
+        let starred = vec!["opencode:google/gemini-4-neon".into(), "claude:opus".into()];
+        let mut s = settings(&l);
+        s.pool_id = Some("mixed".into());
+        s.model = Some("opus".into());
+
+        // Picker opened on Starred (provider was None before any tab click):
+        // switching from mixed -> claude stays on Starred.
+        let initial = s.resolve_picker_provider_with_starred("mixed", None, &starred);
+        assert_eq!(initial.as_deref(), Some(STARRED_PROVIDER));
+        let carried = s.provider_after_pool_switch("claude", initial.as_deref());
+        assert_eq!(carried.as_deref(), Some(STARRED_PROVIDER));
+        assert_eq!(
+            s.resolve_picker_provider_with_starred("claude", carried.as_deref(), &starred)
+                .as_deref(),
+            Some(STARRED_PROVIDER)
+        );
+
+        // Staying on a provider that exists in the target pool keeps it.
+        assert_eq!(
+            s.provider_after_pool_switch("claude", Some("claude"))
+                .as_deref(),
+            Some("claude")
+        );
+
+        // Switching to a pool without that provider drops it so resolution falls back.
+        let missing = s.provider_after_pool_switch("claude", Some("codex"));
+        assert_eq!(missing, None);
+        assert_eq!(
+            s.resolve_picker_provider_with_starred("claude", missing.as_deref(), &starred)
+                .as_deref(),
+            Some("claude")
+        );
+    }
+
+    #[test]
     fn apply_settings_updates_default_cwd_and_ignores_missing_or_blank() {
         let mut l = logins();
         l.defaults.cwd = "/Users/alex/old".into();
@@ -2086,5 +2266,144 @@ mod tests {
         assert_eq!(l.defaults.cwd, "/Users/alex/new");
 
         assert!(!l.apply_settings(&json!({ "defaultCwd": "/Users/alex/new" })));
+    }
+
+    #[test]
+    fn codex_sol_version_parses_only_valid_sol_ids() {
+        assert_eq!(codex_sol_version("gpt-5.6-sol"), Some(vec![5, 6]));
+        assert_eq!(codex_sol_version("gpt-6-sol"), Some(vec![6]));
+        assert_eq!(codex_sol_version("gpt-6.1-sol"), Some(vec![6, 1]));
+        assert_eq!(codex_sol_version("gpt-6.2-sol"), Some(vec![6, 2]));
+        assert_eq!(codex_sol_version("gpt-6.10-sol"), Some(vec![6, 10]));
+        assert_eq!(codex_sol_version("GPT-6.2-Sol"), Some(vec![6, 2]));
+        assert_eq!(codex_sol_version("gpt-6.2.1-sol"), Some(vec![6, 2, 1]));
+
+        for non_sol in [
+            "gpt-6.2-astra",
+            "gpt-6-luna",
+            "gpt-6.1-terra",
+            "gpt-reserve",
+            "codex-auto-review",
+            "gpt-sol",
+            "gpt--sol",
+            "gpt-6.-sol",
+            "gpt-.1-sol",
+            "gpt-6..1-sol",
+            "gpt-6.1a-sol",
+            "gpt-+6.1-sol",
+            "gpt-6.1-sol-mini",
+            "",
+        ] {
+            assert_eq!(codex_sol_version(non_sol), None, "{non_sol}");
+        }
+    }
+
+    #[test]
+    fn cmp_model_version_orders_numerically_with_zero_padding() {
+        use std::cmp::Ordering;
+        assert_eq!(cmp_model_version(&[6, 10], &[6, 2]), Ordering::Greater);
+        assert_eq!(cmp_model_version(&[6, 2], &[6, 1]), Ordering::Greater);
+        assert_eq!(cmp_model_version(&[6, 1], &[6]), Ordering::Greater);
+        assert_eq!(cmp_model_version(&[6], &[6, 0]), Ordering::Equal);
+        assert_eq!(cmp_model_version(&[6], &[5, 6]), Ordering::Greater);
+        assert_eq!(cmp_model_version(&[6, 0, 1], &[6]), Ordering::Greater);
+    }
+
+    #[test]
+    fn latest_codex_sol_picks_newest_regardless_of_order_and_ignores_others() {
+        let m = |id: &str| ModelChoice {
+            id: id.into(),
+            model: id.into(),
+            ..Default::default()
+        };
+
+        // Picks gpt-6.2-sol regardless of input order.
+        let asc = vec![
+            m("gpt-5.6-sol"),
+            m("gpt-6-sol"),
+            m("gpt-6.1-sol"),
+            m("gpt-6.2-sol"),
+        ];
+        assert_eq!(
+            latest_codex_sol(&asc).map(|c| c.id.as_str()),
+            Some("gpt-6.2-sol")
+        );
+
+        let desc = vec![
+            m("gpt-6.2-sol"),
+            m("gpt-6.1-sol"),
+            m("gpt-6-sol"),
+            m("gpt-5.6-sol"),
+        ];
+        assert_eq!(
+            latest_codex_sol(&desc).map(|c| c.id.as_str()),
+            Some("gpt-6.2-sol")
+        );
+
+        let mixed = vec![
+            m("gpt-6.1-sol"),
+            m("gpt-6.2-astra"),
+            m("gpt-6-luna"),
+            m("gpt-6.2-sol"),
+            m("gpt-6.1-terra"),
+            m("gpt-5.6-sol"),
+            m("gpt-6-sol"),
+        ];
+        assert_eq!(
+            latest_codex_sol(&mixed).map(|c| c.id.as_str()),
+            Some("gpt-6.2-sol")
+        );
+
+        // Numeric comparison: 6.10 > 6.2 and 6.1 > 6.
+        let ten_vs_two = vec![m("gpt-6.2-sol"), m("gpt-6.10-sol")];
+        assert_eq!(
+            latest_codex_sol(&ten_vs_two).map(|c| c.id.as_str()),
+            Some("gpt-6.10-sol")
+        );
+        let one_vs_major = vec![m("gpt-6-sol"), m("gpt-6.1-sol")];
+        assert_eq!(
+            latest_codex_sol(&one_vs_major).map(|c| c.id.as_str()),
+            Some("gpt-6.1-sol")
+        );
+
+        // Exact version tie keeps the first match in the slice.
+        let tied = vec![m("gpt-6-sol"), m("gpt-6.0-sol")];
+        assert_eq!(
+            latest_codex_sol(&tied).map(|c| c.id.as_str()),
+            Some("gpt-6-sol")
+        );
+
+        // Works when only gpt-6.1-sol exists (like mock-runner).
+        let mock_only = vec![m("gpt-6.1-sol"), m("gpt-6-luna")];
+        assert_eq!(
+            latest_codex_sol(&mock_only).map(|c| c.id.as_str()),
+            Some("gpt-6.1-sol")
+        );
+
+        // Returns None when no Sol model exists.
+        assert_eq!(latest_codex_sol(&[]), None);
+        let no_sol = vec![
+            m("gpt-6.2-astra"),
+            m("gpt-6-luna"),
+            m("gpt-6.1-terra"),
+            m("gpt-reserve"),
+            m("codex-auto-review"),
+        ];
+        assert_eq!(latest_codex_sol(&no_sol), None);
+
+        // Falls back to `model` if `id` does not match.
+        let fallback = vec![
+            m("gpt-6.1-sol"),
+            ModelChoice {
+                id: "codex-latest".into(),
+                model: "gpt-6.2-sol".into(),
+                title: "GPT-6.2-Sol".into(),
+                ..Default::default()
+            },
+        ];
+        assert_eq!(
+            latest_codex_sol(&fallback).map(|c| c.id.as_str()),
+            Some("codex-latest")
+        );
     }
 }

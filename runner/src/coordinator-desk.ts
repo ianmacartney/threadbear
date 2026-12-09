@@ -11,6 +11,9 @@ const runSchema = z.object({
   status: z.enum(runStates),
   summary: z.string().optional(),
   brief: z.string(),
+  // The coordinator's saved mode as it sent the brief: the most access
+  // the helper may have when the brief, or a carry-on of it, reaches its agent.
+  ceiling: z.enum(['ask', 'auto', 'full', 'plan']).optional(),
   updatedAt: z.string(),
   // Registry only (not in the view): an interrupted run a runner stop cut
   // off, for the next runner to carry on by itself (`update`: a handover or a
@@ -119,7 +122,7 @@ const recordSchema = z.object({
   // the coordinator's turn that reads one finishes (observe). `sentAs` is the
   // turn it went as; `attempt` counts sends. No cap here: a registry that
   // fails to parse stops the runner, so onHelperTurn bounds it instead.
-  reports: z.array(z.object({ id: z.string(), text: z.string(), at: z.string().optional(), attempt: z.number().int().optional(), sentAs: z.string().optional(), ceiling: z.enum(['full', 'ask', 'auto', 'plan']).optional() }).passthrough()).optional(),
+  reports: z.array(z.object({ id: z.string(), text: z.string(), at: z.string().optional(), attempt: z.number().int().optional(), sentAs: z.string().optional(), ceiling: z.enum(['full', 'ask', 'auto', 'plan']).optional(), outside: z.string().optional() }).passthrough()).optional(),
   // Set with helper runs a restart or handover interrupted, cleared once the
   // coordinator is woken for them (start()): saved, so a crash or a handover
   // before that wake doesn't lose it.

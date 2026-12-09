@@ -587,7 +587,7 @@ impl Threadbear {
             }
             (_, true) => format!(
                 "On. Turn it off to pause {}",
-                if recipe.experiment.is_some() {
+                if recipe.is_runner_feature() {
                     "it"
                 } else {
                     "its schedules"
@@ -595,7 +595,7 @@ impl Threadbear {
             ),
             (_, false) => format!(
                 "Off. Turn it on to {}",
-                if recipe.experiment.is_some() {
+                if recipe.is_runner_feature() {
                     "start it again"
                 } else {
                     "resume its schedules"
@@ -1205,7 +1205,7 @@ impl Threadbear {
                         .disabled(removing)
                         .tooltip("More recipe actions"),
                     px(176.),
-                    move |mut menu: PopupMenu, _, _, _| {
+                    move |mut menu: PopupMenu, owner_handle, _, _| {
                         if let Some(path) = folder.clone() {
                             menu = menu.item(
                                 PopupMenuItem::new("Open folder")
@@ -1223,10 +1223,18 @@ impl Threadbear {
                         menu.item(
                             PopupMenuItem::new("Remove recipe")
                                 .icon(icons::symbol("trash"))
-                                .on_click(move |_, window, cx| {
-                                    let id = remove_id.clone();
-                                    app.update(cx, |this, cx| this.remove_recipe(id, window, cx))
-                                        .ok();
+                                .on_click(move |_, _, cx| {
+                                    // The click's window is the floating menu, which
+                                    // closes now: the confirm goes on the owner window.
+                                    let (app, id) = (app.clone(), remove_id.clone());
+                                    cx.defer(move |cx| {
+                                        let _ = owner_handle.update(cx, |_, owner_w, cx| {
+                                            app.update(cx, |this, cx| {
+                                                this.remove_recipe(id, owner_w, cx)
+                                            })
+                                            .ok();
+                                        });
+                                    });
                                 }),
                         )
                     },
@@ -1692,7 +1700,11 @@ impl Threadbear {
                     detail: Some(line),
                 });
             }
-            if recipe.state == RecipeState::SettingUp && !has_live_schedule && !recipe.instant {
+            if recipe.state == RecipeState::SettingUp
+                && !has_live_schedule
+                && !recipe.instant
+                && !recipe.is_runner_feature()
+            {
                 items.push(RecipeSetupItem {
                     kind: "schedule".to_owned(),
                     title: "Setting up its schedule".to_owned(),
@@ -1701,7 +1713,19 @@ impl Threadbear {
                     ),
                 });
             }
-            let has_live_feature = if let Some(exp) = &recipe.experiment {
+            let has_live_feature = if recipe.feature.is_some() {
+                let status = match recipe.state {
+                    RecipeState::SettingUp => "setting up in its thread",
+                    _ if recipe.state.switch_on() => "on with this switch",
+                    _ => "off with this switch",
+                };
+                items.push(RecipeSetupItem {
+                    kind: "feature".to_owned(),
+                    title: "Runner feature".to_owned(),
+                    detail: Some(format!("Built into Threadbear, {status}")),
+                });
+                true
+            } else if let Some(exp) = &recipe.experiment {
                 let on = recipe.state.switch_on();
                 items.push(RecipeSetupItem {
                     kind: "feature".to_owned(),

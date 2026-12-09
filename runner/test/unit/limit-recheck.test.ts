@@ -10,7 +10,7 @@ import { nullLogger } from '../../src/log.ts';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { AFTER_TURN_DELAY_MS, AFTER_TURN_GAP_MS, dueForRecheck, FIRST_RECHECK_MS, LimitRecheck, READ_DEADLINE_MS, RECHECK_MS } from '../../src/limit-recheck.ts';
+import { AFTER_TURN_DELAY_MS, AFTER_TURN_GAP_MS, dueForRecheck, FAILED_RETRY_MS, FIRST_RECHECK_MS, FORCE_REFRESH_COOLDOWN_MS, LimitRecheck, READ_DEADLINE_MS, RECHECK_MS, SOFT_REFRESH_MS } from '../../src/limit-recheck.ts';
 import { parseAgyUsage } from '../../src/adapters/acp/agy-usage.ts';
 import { limitsFromAccount, limitsFromRateLimits } from '../../src/adapters/codex/normalize.ts';
 import { mergeCodexIdentity } from '../../src/adapters/codex/adapter.ts';
@@ -64,7 +64,7 @@ test('a reset made outside Threadbear lifts the login on the next look', async (
   clock.advance(FIRST_RECHECK_MS);
   await settle();
   assert.deepEqual(reads, ['codex-main'], 'only the Codex login that reads as out');
-  assert.deepEqual(recorded, [{ id: 'codex-main', reading: { windows: fresh.windows, blocked: false, resets: { available: 1 } } }]);
+  assert.deepEqual(recorded, [{ id: 'codex-main', reading: { windows: fresh.windows, full: true, blocked: false, resets: { available: 1 } } }]);
   r.stop();
 });
 
@@ -141,9 +141,9 @@ test("a read that never answers doesn't hold up the others, or the next pass", a
   assert.deepEqual(reads, ['codex-main', 'codex-2']);
   clock.advance(READ_DEADLINE_MS);
   await settle();
-  clock.advance(RECHECK_MS);
+  clock.advance(FAILED_RETRY_MS);
   await settle();
-  assert.equal(reads.length, 3, 'the next pass came round');
+  assert.ok(reads.length >= 3, 'the quick retry came round');
   r.stop();
 });
 
@@ -453,4 +453,90 @@ test("a regular pass just after a turn ended doesn't swallow that turn's own rea
   await settle();
   assert.equal(reads.length, 2, "and the turn's own read still came, once the gap was up");
   r.stop();
+});
+
+test('a first failed limit read retries once after FAILED_RETRY_MS, then backs off to RECHECK_MS', async () => {
+  const accounts = [codex('codex-main', { week: 0 })];
+  const clock = new FakeClock(T0);
+  let calls = 0;
+  const recorded: UsageReading[] = [];
+  const adapter = {
+    provider: 'codex',
+    readLimits: async () => {
+      calls++;
+      if (calls <= 2) throw new Error('offline after sleep');
+      return { kind: 'limits', windows: [{ kind: 'weekly', title: 'Weekly', remainingPercent: 80 }], blocked: false };
+    },
+  } as unknown as AgentAdapter;
+  const r = new LimitRecheck({ clock, log: nullLogger, accounts: () => accounts, adapters: { codex: adapter }, record: (_id, reading) => recorded.push(reading) });
+  r.start();
+  clock.advance(FIRST_RECHECK_MS);
+  await settle();
+  assert.equal(calls, 1);
+
+  // Quick retry after 2 minutes.
+  clock.advance(FAILED_RETRY_MS);
+  await settle();
+  assert.equal(calls, 2, 'retries once quickly after first failure');
+
+  // Second failure does not trigger another 2-minute retry; waits for RECHECK_MS.
+  clock.advance(FAILED_RETRY_MS);
+  await settle();
+  assert.equal(calls, 2, 'backs off after second failure');
+
+  clock.advance(RECHECK_MS);
+  await settle();
+  clock.advance(RECHECK_MS);
+  await settle();
+  assert.equal(calls, 3);
+  assert.equal(recorded.length, 1);
+  assert.equal(recorded[0].full, true);
+  r.stop();
+});
+
+test('refreshNow reads eligible logins in parallel, respects soft vs force cooldowns, and keeps adapter `this` binding', async () => {
+  const clock = new FakeClock(T0);
+  const accounts = [
+    codex('codex-stale', { week: 50, readAt: T0 - SOFT_REFRESH_MS - 1_000 }),
+    codex('codex-fresh', { week: 80, readAt: T0 - 5_000 }),
+    codex('codex-out', { week: 0, signedOut: true }),
+  ];
+  const reads: string[] = [];
+  class BoundCodexAdapter {
+    readonly provider = 'codex' as const;
+    private readonly nextPct = 77;
+    async readLimits(account: Account) {
+      reads.push(account.id);
+      return {
+        kind: 'limits' as const,
+        windows: [{ kind: 'weekly' as const, title: 'Weekly', remainingPercent: this.nextPct }],
+        blocked: false,
+      };
+    }
+  }
+  const recorded: { id: string; pct: number | undefined; full: boolean | undefined }[] = [];
+  const r = new LimitRecheck({
+    clock,
+    log: nullLogger,
+    accounts: () => accounts,
+    adapters: { codex: new BoundCodexAdapter() as unknown as AgentAdapter },
+    record: (id, reading) => recorded.push({ id, pct: reading.windows[0]?.remainingPercent, full: reading.full }),
+  });
+
+  // Soft refresh reads stale login only (skips fresh and signedOut).
+  await r.refreshNow({ force: false });
+  assert.deepEqual(reads, ['codex-stale']);
+  assert.deepEqual(recorded, [{ id: 'codex-stale', pct: 77, full: true }]);
+
+  // Immediate soft refresh is cooled down.
+  await r.refreshNow({ force: false });
+  assert.deepEqual(reads, ['codex-stale']);
+
+  // Force refresh reads fresh login too, skips recently tried stale login until cooldown elapses.
+  await r.refreshNow({ force: true });
+  assert.deepEqual(reads, ['codex-stale', 'codex-fresh']);
+
+  clock.advance(FORCE_REFRESH_COOLDOWN_MS);
+  await r.refreshNow({ force: true });
+  assert.deepEqual(reads, ['codex-stale', 'codex-fresh', 'codex-stale', 'codex-fresh']);
 });

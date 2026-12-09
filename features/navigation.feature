@@ -18,7 +18,7 @@ Feature: Getting around the app
   # A scripted Swift app's menu items keep their enabled state from the last
   # time the menu was opened (Back is grey until then), so a key that needs
   # an item enabled by the state change can only be pressed on the GPUI app.
-  @nav.history @swift-pending
+  @nav.history
   Scenario: ⌘[ and ⌘] go back and forward
     When I open the thread "Morning brief"
     And I open the thread "Rename the Settings tabs"
@@ -26,6 +26,18 @@ Feature: Getting around the app
     Then the open thread is "Morning brief"
     When I press "]" with "cmd"
     Then the open thread is "Rename the Settings tabs"
+
+  # Back to the new-thread page left the keyboard with the thread's message
+  # box, no longer drawn, so the menu keys went nowhere until a click (a
+  # free-model run, 5 Dec).
+  @nav.history
+  Scenario: ⌘] goes forward after ⌘[ goes back to the new-thread page
+    When I start a new thread
+    And I open the thread "Add dark mode to the dashboard"
+    And I press "[" with "cmd"
+    Then the new-thread page is open
+    When I press "]" with "cmd"
+    Then the open thread is "Add dark mode to the dashboard"
 
   @nav.nextinbox
   Scenario: Next Inbox Thread walks down the Inbox
@@ -41,7 +53,7 @@ Feature: Getting around the app
 
   # Pressing it is GPUI-only for the same reason as ⌘[ above (Archive's
   # enabled state goes stale in a scripted Swift app).
-  @nav.shortcuts @swift-pending
+  @nav.shortcuts
   Scenario: A key changed in shortcuts.json works straight away
     When I open the thread "Morning brief"
     And shortcuts.json gives "archive" the key "cmd+y"
@@ -88,7 +100,7 @@ Feature: Getting around the app
   # A scripted Swift app's arrow and Escape keys go only to a text box
   # (`arrow`, `escape`), and its dump says nothing of the list's keyboard or
   # what's scrolled into view, so the sidebar's keys are checked on the GPUI app.
-  @sidebar.keys @swift-pending
+  @sidebar.keys
   Scenario: Up and down move through the threads once the list is clicked
     When I click the row "Morning brief"
     Then the Threads panel has the keyboard
@@ -98,21 +110,21 @@ Feature: Getting around the app
     When I press the up arrow
     Then the open thread is "Morning brief"
 
-  @sidebar.keys @swift-pending
+  @sidebar.keys
   Scenario: The arrow keys keep the open thread's row in view
     Given the window is short
     When I click the first row in the sidebar
     And I press the down arrow until the last thread in the sidebar is open
     Then the open thread's row is in view in the sidebar
 
-  @sidebar.keys @swift-pending
+  @sidebar.keys
   Scenario: Esc in the Scheduled view goes back to the Inbox
     When I click "Scheduled" in the activity bar
     Then the sidebar shows the "scheduled" view
     When I press Escape
     Then the sidebar shows the "inbox" view
 
-  @sidebar.keys @nav.nextinbox @swift-pending
+  @sidebar.keys @nav.nextinbox
   Scenario: Next Inbox Thread brings the row it opens into view
     Given the window is short
     When I open the first thread in the Inbox

@@ -200,14 +200,14 @@ test('tally: two logins on the same folder count it once; a stopped tally writes
   assert.equal(fs.existsSync(path.join(s2.data, 'token-tally.json')), false);
 });
 
-function usage(fiveHour: number, weekly: number): AccountUsage {
+function usage(fiveHour: number, weekly: number, at = NOW): AccountUsage {
   return {
     windows: [
       { kind: 'five_hour', title: '5-hour', remainingPercent: fiveHour },
       { kind: 'weekly', title: 'Weekly', remainingPercent: weekly },
       { kind: 'weekly_model', title: 'Weekly Fable', remainingPercent: 50 },
     ],
-    readAt: new Date(NOW).toISOString(),
+    readAt: new Date(at).toISOString(),
     source: 'tokenStats',
   };
 }
@@ -216,15 +216,15 @@ test('history: keeps a sample on a move of half a point, a reset, or every 30 mi
   const home = tmpDir();
   const clock = new FakeClock(NOW);
   const h = new UsageHistory({ dataDir: home, clock, log: nullLogger });
-  h.observe('a', usage(80, 50));
+  h.observe('a', usage(80, 50, clock.now()));
   clock.advance(60_000);
-  h.observe('a', usage(79.8, 50)); // too small for either
+  h.observe('a', usage(79.8, 50, clock.now())); // too small for either
   clock.advance(60_000);
-  h.observe('a', usage(79.4, 49)); // both moved
+  h.observe('a', usage(79.4, 49, clock.now())); // both moved
   clock.advance(60_000);
-  h.observe('a', usage(100, 49)); // a reset
+  h.observe('a', usage(100, 49, clock.now())); // a reset
   clock.advance(MAX_GAP_MS);
-  h.observe('a', usage(100, 49)); // flat, but 30 minutes on
+  h.observe('a', usage(100, 49, clock.now())); // flat, but 30 minutes on with a fresh readAt
   h.observe('a', undefined);
   const rows = h.rows(0);
   assert.deepEqual(
@@ -244,7 +244,7 @@ test('history: keeps a sample on a move of half a point, a reset, or every 30 mi
   assert.deepEqual(again.rows(0), rows);
   // Older than 8 days goes.
   clock.advance(9 * 24 * HOUR_MS);
-  again.observe('a', usage(90, 40));
+  again.observe('a', usage(90, 40, clock.now()));
   assert.deepEqual(again.rows(0).map((r) => r.samples.length), [1, 1, 1]);
 });
 
@@ -473,4 +473,74 @@ test('tally: OpenCode v1 message table fallback and missing db do not throw', as
   await v1.pass();
   assert.deepEqual(hoursOf(v1, 'opencode-main'), [[H('2026-10-29T10:00:00Z'), 10, 7, 20, 0]]);
   assert.deepEqual(v1.spendRows(0), [{ accountId: 'opencode-main', hours: [[H('2026-10-29T10:00:00Z'), 'google', 'gemini-4-neon', 0.42, 37]] }]);
+});
+
+test('usage.refresh runs token tally and limit refresh in parallel, caps wait, and validates force', async () => {
+  const home = tmpDir();
+  const dataDir = path.join(home, 'data');
+  fs.mkdirSync(dataDir);
+  const clock = new FakeClock(NOW);
+  const tally = new TokenTally({ dataDir, clock, log: nullLogger, accounts: () => [] });
+  const history = new UsageHistory({ dataDir, clock, log: nullLogger });
+  const calls: string[] = [];
+  const methods = usageStatsMethods({
+    tally,
+    history,
+    clock,
+    refreshWaitMs: 500,
+    refreshTokens: async () => { calls.push('tokens'); },
+    refreshLimits: async (opts) => { calls.push(`limits:${opts?.force ? 'force' : 'soft'}`); },
+  });
+  await assert.rejects(() => Promise.resolve(methods['usage.refresh']({ force: 'yes' })), /force must be a boolean/);
+  const res = await methods['usage.refresh']({ days: 7, force: true }) as { generatedAt: string };
+  assert.equal(typeof res.generatedAt, 'string');
+  assert.deepEqual(calls, ['tokens', 'limits:force']);
+
+  // Caps wait at refreshWaitMs when a refresh hangs.
+  const slow = usageStatsMethods({
+    tally,
+    history,
+    clock,
+    refreshWaitMs: 500,
+    refreshLimits: () => new Promise(() => {}),
+  });
+  const pending = Promise.resolve(slow['usage.refresh']({}));
+  clock.advance(500);
+  const timedOut = await pending as { generatedAt: string };
+  assert.equal(typeof timedOut.generatedAt, 'string');
+});
+
+test('UsageHistory: does not stamp synthetic flat-line points for stale or unpolled readings', () => {
+  const home = tmpDir();
+  const clock = new FakeClock(NOW);
+  const history = new UsageHistory({ dataDir: home, clock, log: nullLogger });
+  const initialReadAt = new Date(NOW).toISOString();
+  history.observe('codex-main', {
+    windows: [{ kind: 'weekly', title: 'Weekly', remainingPercent: 80 }],
+    readAt: initialReadAt,
+    source: 'live',
+  });
+  // An hour later, another account changed so observe() runs with codex-main's old readAt.
+  clock.advance(60 * 60_000);
+  history.observe('codex-main', {
+    windows: [{ kind: 'weekly', title: 'Weekly', remainingPercent: 80 }],
+    readAt: initialReadAt,
+    source: 'live',
+  });
+  // Stale reading with a fresh readAt is also not stamped as a flat line.
+  history.observe('codex-main', {
+    windows: [{ kind: 'weekly', title: 'Weekly', remainingPercent: 80 }],
+    readAt: new Date(clock.now()).toISOString(),
+    source: 'tokenStats',
+    stale: true,
+  });
+  assert.equal(history.rows(0)[0]?.samples.length, 1, 'no synthetic flat points stamped');
+
+  // Fresh reading at the same percent DOES stamp a flat-line point.
+  history.observe('codex-main', {
+    windows: [{ kind: 'weekly', title: 'Weekly', remainingPercent: 80 }],
+    readAt: new Date(clock.now()).toISOString(),
+    source: 'live',
+  });
+  assert.equal(history.rows(0)[0]?.samples.length, 2, 'fresh flat-line sample kept');
 });

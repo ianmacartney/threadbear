@@ -2,8 +2,8 @@
 //!
 //! The layout is macOS's own (a tick column, then the icon, then the title),
 //! measured off real menus (NSMenu and SwiftUI's) captured from the screen on
-//! macOS 26, 12 Nov 2026 (features/tools/menu-shot.ts,
-//! docs/gpui-port/PARITY.md), in points. The look on top of it is softer
+//! macOS 26, 12 Nov 2026 (features/tools/menu-shot.ts, since deleted with
+//! the Swift app; docs/gpui-port/PARITY.md), in points. The look on top of it is softer
 //! than the system's: Mike picked it on 12 Nov from three variants ("C",
 //! ~/Library/Caches/Threadbear/gpui-compare/menu-options). A faint wash for
 //! the line under the pointer instead of the system's blue, a size taller
@@ -45,7 +45,10 @@ pub(crate) struct Columns {
 pub(crate) fn columns(ticks: bool, icons: bool) -> Columns {
     match (ticks, icons) {
         (false, false) => Columns { check: None, icon: None, title: 12. },
-        (true, false) => Columns { check: Some(5.), icon: None, title: 19. },
+        // 22, not 19: the tick's ink ends near 15, and 4 points to the title
+        // read as touching it (Mike, 3 Dec 2026, on the Usage panel's menu).
+        // An icon after a tick already stands 7 clear of it.
+        (true, false) => Columns { check: Some(5.), icon: None, title: 22. },
         (false, true) => Columns { check: None, icon: Some(13.), title: 36. },
         (true, true) => Columns { check: Some(5.), icon: Some(22.), title: 45. },
     }
@@ -56,6 +59,9 @@ pub(crate) fn columns(ticks: bool, icons: bool) -> Columns {
 pub(crate) const TRAILING: f32 = 12.;
 /// Between a title and its key or chevron, at the least.
 pub(crate) const KEY_GAP: f32 = 18.;
+/// Threadbear's change: a line's trailing button (popup_menu.rs MenuTrailing),
+/// square, a little under the line's height.
+pub(crate) const TRAILING_SIZE: f32 = 20.;
 
 /// How far the ink of what's drawn starts inside its box, so the columns
 /// above can be given as ink. The title's first letter has about a point of

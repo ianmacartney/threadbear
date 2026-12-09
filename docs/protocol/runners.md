@@ -37,15 +37,16 @@ other, and the app never connects to another Mac.
 - **Thread ids.** A thread id is 1 to 64 letters, digits, `-` and `_` (a
   runner makes UUIDs). The backend lets a runner key make a thread or a
   sidebar row only under an id of that shape (`isThreadId`), and the
-  runner's `remoteThreads.list` and `remoteThreads.updated`, both Mac apps'
-  sidebars and a move leave out any other, as the apps put ids into a
+  runner's `remoteThreads.list` and `remoteThreads.updated`, the desktop
+  app's sidebar and a move leave out any other, as the apps put ids into a
   shell line (Copy debug info) and a reply's thread chips. The main key's
   own ids aren't checked by the backend.
 - **Watching the others.** The runner subscribes to
   `sync:otherRunnersThreads` (every runner but itself, with its threads)
   and gives the result to clients as `remoteThreads.list` and
   `remoteThreads.updated`. It watches only while a Mac app is connected
-  (`hello`'s client `threadbear-mac`), and for two minutes after the last
+  (`hello`'s client `threadbear-desktop`, or an old Swift app's
+  `threadbear-mac`), and for two minutes after the last
   one goes, since every re-run reads all the other runners' rows; a
   `remoteThreads.list` starts the watch at once, and the answer follows as
   `remoteThreads.updated`. Until then the list is what was last heard.
@@ -335,7 +336,8 @@ Since backend API 101, sidebar rows carry `poolId` when the owning runner
 uses a pool for the thread. The desktop Usage pot follows that pool on the
 owning runner; absent on older rows, it follows `accountId`. Runners leave
 this field out when writing to a backend older than 101.
-The API 101 heartbeat also carries `usagePools?: { id, title, accountIds }[]`,
+The API 101 heartbeat also carries `usagePools?: { id, title, accountIds, backup?, folderKept? }[]`
+(`backup` since API 111; `folderKept` since API 130 for pools kept for specific folders),
 from the owning runner's effective pools, including its local defaults.
 `relay:remotePools` reads only that runner's snapshot for the owner key;
 absent before its first API 101 heartbeat. It does not infer membership from

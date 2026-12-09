@@ -16,7 +16,7 @@ export default {
   worktree: {
     // Run in the new worktree before the first turn. Optional. One
     // script in the repo and plain words, as it runs by itself
-    // (docs/protocol/trust.md, "Trusting a folder's patches").
+    // (docs/protocol/trust.md, "Trusting a repo's patches").
     setup: "./scripts/setup.sh",
     // Run by `tb land` before main moves. Optional; a failure stops it.
     check: "./check.sh --quick",
@@ -59,7 +59,7 @@ for a folder inside an opted-in repo:
    It's the worktree's own copy of the patch that's read, and only when
    that copy (with the scripts it names, as they are in the worktree) is
    trusted; otherwise a note says the setup was skipped (docs/protocol/trust.md,
-   "Trusting a folder's patches").
+   "Trusting a repo's patches").
 4. The record keeps `worktree: { repo, mainCheckout, path, branch, base }`
    (`base` is main's commit when it was made); the summary carries
    `worktree?: { branch, mainCheckout }` so the app can show it.
@@ -166,7 +166,35 @@ and the repo's rulesets let it write only `cloud/**` branches: `main`, other
 branches and tags are refused, so push work as `cloud/<topic>` and say so.
 
 The Land chip has an hour for waiting and checking; other command actions
-keep their usual ten-minute limit. In an agent tool with its own shorter
+keep their usual ten-minute limit.
+
+### Landing from below Full access
+
+Threads below Full access (Claude's Ask, Auto and Plan modes run shells
+inside an OS sandbox; Codex's run in a read-only sandbox) cannot run a
+repo's landing check inside the sandbox (macOS Seatbelt forbids nested
+`sandbox-exec`, blocks `ps` and breaks `ditto --hfsCompression`), and must
+not silently trigger unsandboxed checks in the runner without the user's
+say-so. When `tb land` runs from such a thread in its own worktree, it runs
+a read-only preflight locally (clean tree, trailers, read-only conflict
+preview with `git merge-tree`, no `.threadbear/` patch changes), then calls
+`threads.land` with the exact commit SHA. Run `tb land` in the foreground
+there so the turn stays open while the approval card waits. The runner puts
+up a human-only Mac approval card (`noReview: true`) naming the branch,
+commit, commit subjects, changed files, the main checkout's trusted check
+command string (flagging if the branch modifies the check or setup script
+itself) and any `--allow-format` changes; branches that modify `.threadbear/`
+patch files are refused with a prompt to review and click Land or switch to
+Full access. Once the user allows it, the runner re-verifies that `HEAD`
+still equals that commit with a clean tree (and `refs/heads/main` has not
+moved) and runs `tb land --expect-commit <sha> --expect-base <mainSha>`
+outside the sandbox (alone, without stacking other queued landings,
+rebasing and running the check on the branch's tree inside a fresh
+fsck-verified standalone clone under `<home>/runner/land-check/` that the
+agent's sandbox cannot write and that is removed when the run ends). If a thread just switched to
+Full access mid-turn (whose Claude sandbox only opens on the next turn) or
+runs `tb land` inside a macOS sandbox without a runner, `tb land` fails
+fast instead of wasting time on sandbox-only test failures. In an agent tool with its own shorter
 command limit, run `tb land` in the background with a 2-hour timeout (7200000
 ms) and collect its result. On 28 Nov 2026 Gemini on OpenCode gave it 30
 minutes, which a landing waiting behind others outlasted, and OpenCode stopped
@@ -364,20 +392,30 @@ their own.
 - Once a holder has put it in a check (`inCheckAt` in its entry), a
   landing stays in the line after its tb has gone, and each holder after
   carries it, until a check with it passes and it lands, it's refused or
-  set aside to be checked alone, its branch drops those commits, or 12
-  hours go by. So a passing check that still doesn't land (GitHub went
-  red, main's checkout was busy, another's branch was rewritten) never
-  loses it: on 23 Nov one killed by its agent's two-hour limit was in a
-  group that passed and was then held for red, and the next holder landed
-  the rest without it. Its branch's next `tb land` takes its place in the
-  line (one entry per branch), carried as it was, unless it's in the
-  check running then, which decides it. Halved to one, it's still checked
-  with one holder, having no tb to check it alone. Commits count as the same across a rebase
-  only with the same author, message and change (not git's patch id,
-  which ignores whitespace), and a moved branch with a commit made empty
-  on purpose counts as rewritten, as its next rebase would land that
-  commit again. One that leaves the line after a holder stacked it, before
-  the check starts, is left out and the rest stacked again. Older `tb`s
+  set aside to be checked alone, its branch drops those commits (or adds new
+  commits on top after a group failure), a newer live `tb land` joins for
+  the same branch, it fails two group checks without being cleared
+  (`CARRIED_MAX_FAILS`), or 2 hours go by (`CARRY_MS`, `runner/src/land-machine.ts`).
+  So a passing check that still doesn't land (GitHub went red, main's
+  checkout was busy, another's branch was rewritten) never loses it, while
+  an abandoned or broken dead entry cannot haunt the line all day. Its
+  branch's next `tb land` takes its place in the line (one entry per branch),
+  carried as it was, unless it's in the check running then, which decides it
+  (and once that check ends, the live entry supersedes the dead one on the
+  next read). Halved to one, it's still checked with one holder, having no
+  tb to check it alone. Commits count as the same across a rebase only with
+  the same author, message and change (not git's patch id, which ignores
+  whitespace), and a moved branch with a commit made empty on purpose counts
+  as rewritten, as its next rebase would land that commit again. One that
+  leaves the line after a holder stacked it, before the check starts, is
+  left out and the rest stacked again.
+- When configured check hosts are temporarily unreachable during `tb land`
+  (offline travel or waking from laptop sleep), `check.sh` exits
+  `CHECK_HOSTS_OFFLINE` (68) instead of falling back onto this Mac, and the
+  holder enters `waiting_hosts` with bounded backoff up to 15 minutes of
+  active awake time (sleep gaps clamped via `ActiveClock`). Every active
+  check (`checkMaxMs`, 45 min active), lock wait (`waitMaxMs`, 3 h active),
+  and check loop (`maxRounds`, 12) has an explicit timeout or cap. Older `tb`s
   (before 23 Nov) don't know `inCheckAt` and drop such an entry when they
   read the line, so until every queued landing runs this version, one may
   still be lost that way.
@@ -502,13 +540,13 @@ So a failed check says what failed, and that alone is run on each landing:
   is nobody's failure: nothing is run alone or halved, the holder's
   `tb land` stops with the hosts' lines, and the rest go on in the line.
 - Main runs it first, with every step it names run whether or not
-  anything changed (`THREADBEAR_CHECK_ALL`, check.sh's `--all`: the Swift
-  steps never run on main with nothing changed, and a skip is no pass).
+  anything changed (`THREADBEAR_CHECK_ALL`, check.sh's `--all`: the iPhone
+  kit and deploy tests never run on main with nothing changed, and a skip is no pass).
   Only the steps main passes are run on the landings; one main fails by
   itself blames nobody, and when main passes none of them, or skipped
   one anyway, the group is halved as before. Each landing's own run is as
   check.sh would make it, so a step that runs only for what it changed
-  (the Swift mock tests for the mock) runs only on the landings that
+  (the iPhone kit's tests for `ios/`) runs only on the landings that
   change it, and passes on the rest.
 - A fix (`--despite-red`) in the group, or as the holder, is looked for
   the same way: what main fails by itself is never blamed on anyone, and
@@ -634,7 +672,9 @@ ok    runner unit tests      94s  (skipped 301 test files that passed with what 
 - Beside them, `test-times` holds how long each runner unit test file took
   last, and the next run starts the longest first (`node --test` starts
   them by name, and a long file late in the alphabet held the run up). A
-  file's time only orders the run: it never skips anything.
+  file's time only orders the run: it never skips anything. Before them
+  all go the files that failed last time (`test-times.failed`), until they
+  pass.
 
 A runner unit test file reaches about 248 files on median (down from ~592
 before `release.ts`/`restart.ts`/`patches.ts` false edges and `tmp.ts` /
@@ -771,7 +811,8 @@ as an APFS clone, still rebuilt everything: 297 s), so every new worktree
 paid 5 to 10 minutes for its first app build, more with other threads
 compiling at once.
 
-So a patch can list its build caches:
+So a patch can list its build caches (these were the Swift app's, deleted on
+2 Dec 2026):
 
 ```ts
 worktree: { setup: "...", check: "...", keep: ["app/.build", "dock/.build"] },
