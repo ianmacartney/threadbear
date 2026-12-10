@@ -913,7 +913,9 @@ test('notifications with no thread id belong to the session; configWarning is a 
   // that used to let the older reading win).
   const readAnswer = h.conn.auto.get('account/rateLimits/read')!;
   h.conn.auto.delete('account/rateLimits/read');
+  const multiAgentDeprecation = '`[features].multi_agent` is deprecated. It still controls the V1 fallback.';
   h.conn.notify('configWarning', { summary: 'bad key in config.toml', details: 'line 3' });
+  h.conn.notify('configWarning', { summary: multiAgentDeprecation, details: null });
   await started(h);
   const read = await h.conn.request('account/rateLimits/read');
   h.conn.notify('warning', { threadId: null, message: 'something' });

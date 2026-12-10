@@ -613,4 +613,10 @@
 //    `screen.token` ({ key }, a raw X25519 public key in base64).
 // 133: the heartbeat's `screen` takes `port` (1 to 65535, else left out),
 //    the port the screen is served on, so the main Mac opens it only there.
-export const API_VERSION = 133;
+// 134: relay:queueCommand's `send` takes `by: "agent"` (an agent on the main
+//    Mac sent it, not Mike), with its `ceiling` (a permission mode) and
+//    `outside` (the source its sender is held back by, 40 characters), and
+//    then keeps no `answers`. A backend before it dropped all three and that
+//    runner took the words as Mike's, so a runner refuses to send an agent's
+//    message through one.
+export const API_VERSION = 134;
