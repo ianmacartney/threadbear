@@ -359,6 +359,10 @@ export function parseResetIn(message: string): number | undefined {
   return Math.min(MAX_RESET_IN_MS, Math.max(MIN_RESET_IN_MS, totalMs));
 }
 
+export function isClaudeSpendLimit(account: Account, message: string): boolean {
+  return account.provider === 'claude' && /\bindividual spend limit\b/i.test(message);
+}
+
 // When a login that just hit its limit counts as blocked until: an exhausted
 // main window resetting, else a relative reset duration named in the error
 // message (clamped to [1m, 7d]), else the tightest window resetting, else
@@ -372,6 +376,7 @@ export function blockedUntil(a: Account, now: number, message = ''): number {
   }
   const resetIn = message ? parseResetIn(message) : undefined;
   if (resetIn !== undefined) return now + resetIn;
+  if (isClaudeSpendLimit(a, message)) return now + UNKNOWN_WAIT_MS;
   const w = limitWindow(a);
   const t = w?.resetsAt ? Date.parse(w.resetsAt) : NaN;
   return Number.isFinite(t) && t > now ? t : now + UNKNOWN_WAIT_MS;
@@ -396,7 +401,7 @@ export function roomWord(a: Account, now: number): string {
   if (a.planEnded) return 'plan ended';
   if (a.signedOut) return 'signed out';
   if (!loginOk(a)) {
-    const at = backAt(a, now);
+    const at = mainWindows(a).some((w) => w.remainingPercent < MIN_ROOM_PERCENT) ? backAt(a, now) : undefined;
     const room = accountRoom(a);
     const head = a.usage?.blocked || room === undefined ? 'out' : `${Math.round(room)}%, resting`;
     return at ? `${head} until ${resetTime(new Date(at).toISOString(), now)}` : head;
