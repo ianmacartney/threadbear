@@ -85,6 +85,14 @@ Feature: Pull requests open beside the thread
     And the PR lists the file "runner/src/swift-changes.ts"
 
   @pane.prs
+  Scenario: Open the same PR in Linear or GitHub from its panel
+    When I follow the PR link "https://github.com/acme/app/pull/72" in the thread
+    And I press the PR's button "Open in Linear"
+    Then "https://linear.review/acme/app/pull/72" opened in the browser
+    When I press the PR's button "Open on GitHub"
+    Then "https://github.com/acme/app/pull/72" opened in the browser
+
+  @pane.prs
   Scenario: Open in Panel on a PR link opens its tab, not GitHub's page
     When a reply linking "the fix" to "https://github.com/acme/app/pull/72" streams in
     And I choose "Open in Panel" from the menu of the link "the fix"

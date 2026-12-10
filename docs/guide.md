@@ -1434,8 +1434,8 @@ added and removed, its status (approved, changes asked for, conflicts,
 merged, closed) and its checks, naming any that failed. Below that are the
 description, comments and reviews, and a box to comment on GitHub. Diff
 shows every changed file, each folding open or shut; Checks lists each
-check with its time, and clicking one opens its log. Refresh and Open on
-GitHub sit at the right end of the panel's bar.
+check with its time, and clicking one opens its log. At the right end of the panel’s bar, click Linear to review the PR in Linear,
+or the arrow beside it to open the PR on GitHub.
 
 Review approves it or asks for changes, with what you typed in the comment
 box. Merge merges it the way its menu's Default says (rebase, squash or a

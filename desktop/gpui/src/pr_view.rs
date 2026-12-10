@@ -7,7 +7,7 @@
 // dock panels rather than an overlay inside Highlights (27 Nov 2026).
 //
 // Each PR opens as a real tab beside Highlights (or down the right when no
-// side panel is open), with Refresh and Open on GitHub in its panel bar.
+// side panel is open), with refresh and review links in its panel bar.
 // Un-moved PR tabs follow their thread (closing on switch and coming back on
 // return); dragging one into another group or a window of its own keeps it
 // open across threads. The runner reads it with gh; every button spins and
@@ -1784,7 +1784,7 @@ impl Threadbear {
         )
     }
 
-    /// Refresh and Open on GitHub at the right end of a PR panel's dock bar.
+    /// Refresh and external review links at the right end of a PR panel's dock bar.
     pub(crate) fn pr_panel_buttons(
         &mut self,
         url: &str,
@@ -1848,6 +1848,31 @@ impl Threadbear {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_, _, cx| crate::files::open_web(&open_url, cx)),
         );
+        if let Some(pr) = PrRef::parse(url) {
+            let linear_url = format!(
+                "https://linear.review/{}/{}/pull/{}",
+                pr.owner, pr.repo, pr.number
+            );
+            row = row.child(
+                tipped(
+                    div()
+                        .id(SharedString::from(format!("pr-linear-{url}")))
+                        .h(px(26.))
+                        .px(px(6.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(6.))
+                        .text_size(px(style::size::LABEL))
+                        .text_color(p.secondary)
+                        .hover(move |s| s.bg(hover).text_color(fg))
+                        .cursor_pointer()
+                        .child("Linear"),
+                    "Open in Linear".to_owned(),
+                )
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, _, cx| crate::files::open_web(&linear_url, cx)),
+            );
+        }
         Some(row.into_any_element())
     }
 
