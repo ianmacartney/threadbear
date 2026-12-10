@@ -2122,6 +2122,10 @@ reset. Signed-out logins and ended plans do not count; unknown usage contributes
 no honey. The tooltip distinguishes a short block from an empty week and
 uses reset times from the provider, without burn-rate predictions.
 
+If Claude reports an individual spend limit while the week still has room,
+Threadbear allows another attempt after 30 minutes unless a known limit
+gives a reset time. The spending cap can still refuse that attempt.
+
 Threadbear learns these numbers from the threads it runs, so a login's bars
 fill in once it has run something. When the newest reading behind a row is
 more than fifteen minutes old, the row says when it was taken ("Numbers from

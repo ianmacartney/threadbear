@@ -21,7 +21,7 @@ import type { UsageHistory } from './usage-history.ts';
 // room or its block (Gemini's Claude and GPT group): a block never waits on
 // their reset, and a recheck finding them out isn't one still out
 // (Runner.recordReading).
-export type UsageReading = { windows: UsageWindow[]; full?: boolean; blocked?: boolean; blockedUntil?: number; email?: string; plan?: string; resets?: UsageResets; aside?: string[] };
+export type UsageReading = { windows: UsageWindow[]; full?: boolean; spendLimit?: boolean; blocked?: boolean; blockedUntil?: number; email?: string; plan?: string; resets?: UsageResets; aside?: string[] };
 
 // The windows of a reading that can decide its room or block.
 export function decidingWindows(reading: { windows: UsageWindow[]; aside?: string[] }): UsageWindow[] {
@@ -171,6 +171,7 @@ type LiveAccount = {
   at: number; // the newest reading
   windows: LiveWindow[];
   blocked?: boolean;
+  spendLimit?: boolean;
   blockedUntil?: number; // a block ends when the windows that caused it reset
   email?: string;
   plan?: string;
@@ -294,6 +295,8 @@ export class UsageStore {
       else next.windows.push(lw);
     }
     if (reading.blocked !== undefined) {
+      if (reading.spendLimit) next.spendLimit = true;
+      else if (!reading.blocked || !have?.blockedUntil || have.blockedUntil <= now) delete next.spendLimit;
       next.blocked = reading.blocked;
       delete next.blockedUntil;
       if (reading.blocked) {
@@ -436,6 +439,9 @@ export class UsageStore {
     if (base && this.baseline && now - this.baseline.generatedAt > STALE_MS && !(live && now - live.at <= STALE_MS) && !(shared && now - shared.at <= STALE_MS)) usage.stale = true;
     if (blocked) usage.blocked = true;
     if (base?.notice) usage.notice = base.notice;
+    if (live?.spendLimit && live.blockedUntil && live.blockedUntil > now && blocked) {
+      usage.notice = ['Individual spend limit reached', usage.notice].filter(Boolean).join(' · ');
+    }
     // The newest read of the login's resets, this runner's or another's
     // (one subscription wherever it's signed in), so a reset used on one
     // machine counts on all of them. A reset that has expired since the
@@ -639,7 +645,7 @@ export function usageLine(u: AccountUsage | undefined, now: number = Date.now())
   const tight = [...shown].sort((a, b) => a.remainingPercent - b.remainingPercent)[0];
   let line: string;
   if (u.blocked) {
-    const at = shown.filter((w) => w.remainingPercent < 1 && w.resetsAt).sort((a, b) => Date.parse(b.resetsAt!) - Date.parse(a.resetsAt!))[0] ?? tight;
+    const at = shown.filter((w) => w.remainingPercent < 1 && w.resetsAt).sort((a, b) => Date.parse(b.resetsAt!) - Date.parse(a.resetsAt!))[0];
     line = at?.resetsAt ? `limit reached, resets ${resetTime(at.resetsAt, now)}` : 'limit reached';
   } else if (!shown.length) {
     line = 'usage unknown';

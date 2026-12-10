@@ -365,6 +365,10 @@ test('a rejected rate limit blocks the account, fails the turn as usageLimit, an
   const [byText] = normalizer().handle({ type: 'result', subtype: 'success', is_error: true, result: 'Claude AI usage limit reached|1793002800', duration_ms: 5 });
   assert.equal((byText as any).result.errorKind, 'usageLimit');
 
+  const [spend] = normalizer().handle({ type: 'result', subtype: 'success', is_error: true, result: "You've hit your individual spend limit", duration_ms: 5 });
+  assert.ok(spend?.kind === 'result');
+  assert.equal(spend.result.errorKind, 'usageLimit');
+
   const s = setup({ now: GENERATED + 1000 });
   const store = s.make();
   store.start();

@@ -9,7 +9,7 @@ import { ErrorCode, RpcError } from '../protocol.ts';
 import { cutOut } from '../store.ts';
 import { accountRoom, MIN_ROOM_PERCENT, resetTime, type UsageReading } from '../usage.ts';
 import { DEFAULT_POOL_FOLDERS, peekRunnerJson, readRunnerJson, writeRunnerJson } from '../config.ts';
-import { UNKNOWN_WAIT_MS, WAIT_SLACK_MS, backAt, blockedUntil, limitWhy, isBackup, loginOk, nextLogin, parseResetIn, pickInPool, pickLogin, poolAccounts, poolForFolder, poolProviders, readPools, roomWait, validatePools } from '../pools.ts';
+import { UNKNOWN_WAIT_MS, WAIT_SLACK_MS, backAt, blockedUntil, limitWhy, isBackup, isClaudeSpendLimit, loginOk, nextLogin, parseResetIn, pickInPool, pickLogin, poolAccounts, poolForFolder, poolProviders, readPools, roomWait, validatePools } from '../pools.ts';
 import { combineHandoff, HANDOFF_BUDGET, HANDOFF_IMAGE_LIMIT, historyItems, selectHistory } from '../handoff-history.ts';
 import { MAX_IMAGES_PER_SEND } from '../media-quota.ts';
 import type { ThreadState } from '../runner.ts';
@@ -505,7 +505,7 @@ export const poolsPart = {
       }
       return;
     }
-    this.moveLogin(st, accounts.find((a) => a.id === next.accountId)!, `${title} ${modelLimit ? `hit its ${modelLimit.title} limit` : after ? limitWhy(viewForModel(after, model), now, true) : 'hit its usage limit'}`);
+    this.moveLogin(st, accounts.find((a) => a.id === next.accountId)!, `${title} ${modelLimit ? `hit its ${modelLimit.title} limit` : was && isClaudeSpendLimit(was, limitMessage) ? 'hit its individual spend limit' : after ? limitWhy(viewForModel(after, model), now, true) : 'hit its usage limit'}`);
     this.carryOn(st, CARRY_ON_MOVED);
   },
 
@@ -664,7 +664,8 @@ export const poolsPart = {
     // block with none (a rejection that named no reset) gets this one, or
     // nothing would end it on a login no recheck reads (Claude).
     const hasEnd = this.usage?.blockedUntil?.(account.id) !== undefined || (account.usage?.windows ?? []).some((w) => w.remainingPercent < 1 && w.resetsAt && Date.parse(w.resetsAt) > now);
-    if (account.usage?.blocked && hasEnd) return;
+    const spendLimit = isClaudeSpendLimit(account, message);
+    if (account.usage?.blocked && hasEnd && !spendLimit) return;
     try {
       // Only write a 0% five-hour window when we have its real future reset
       // time; a synthetic 0% window without resetsAt never expires in
@@ -673,7 +674,7 @@ export const poolsPart = {
         account.id,
         shortLimit?.resetsAt
           ? { blocked: true, windows: [{ kind: 'five_hour', title: '5-hour', remainingPercent: 0, resetsAt: shortLimit.resetsAt }] }
-          : { windows: [], blocked: true, blockedUntil: until },
+          : { windows: [], blocked: true, blockedUntil: this.ranDry.get(account.id), ...(spendLimit ? { spendLimit } : {}) },
       );
     } catch (e) {
       this.log.warn('could not record a usage limit', { accountId: account.id, error: String(e) });

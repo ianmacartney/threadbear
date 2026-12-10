@@ -580,7 +580,7 @@ export const AUTH_TEXT = /failed to authenticate|oauth (session|token) (has )?ex
 // (a 500, overloaded) isn't one: those are real answers, not a lost line.
 export const NETWORK_TEXT = /^API Error: (Can't reach the API server|No internet route|Connection dropped|Connection refused|Unable to connect to API|Connection error|Request timed out)/i;
 
-export const USAGE_LIMIT_TEXT = /hit your (?:usage |5[- ]hour )?limit|usage limit reached|rate_limit_error/i;
+export const USAGE_LIMIT_TEXT = /hit your (?:usage |individual spend |5[- ]hour )?limit|usage limit reached|rate_limit_error/i;
 
 // Claude's single-window rateLimitType names, as protocol windows.
 const RATE_LIMIT_WINDOWS: Record<string, { kind: UsageWindow['kind']; title: string }> = {
