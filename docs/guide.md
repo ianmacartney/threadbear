@@ -118,7 +118,7 @@ The x clears it.
 When someone on GitHub asks you to review a pull request, it shows in a
 Review requests section above the Inbox, in the desktop app. Each row
 has the PR's title, its repo, number and author, and how long it has waited
-since the review was requested ("2h", "3d"). The longest wait is at the top,
+since the review was requested ("2h", "3d"). The newest request is at the top,
 and a wait of two days or more is orange. Click a row to open the PR, using your
 usual PR link setting. The list comes from your `gh` login and is read again every three
 minutes. A PR leaves the list once you review it or the request is

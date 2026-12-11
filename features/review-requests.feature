@@ -7,8 +7,8 @@ Feature: Review requests and reviewed PRs above the Inbox
     Given the app is connected to a runner with the demo threads
 
   @sidebar.reviews @review-requests
-  Scenario: The PRs waiting on me are listed, longest waiting first
-    Then the review requests list "Fewer approvals when a fork brings in a release" then "Pricing page copy"
+  Scenario: The PRs waiting on me are listed, newest request first
+    Then the review requests list "Pricing page copy" then "Fewer approvals when a fork brings in a release"
     And the review request "Fewer approvals when a fork brings in a release" reads "acme/app #72 · ianmacartney" and has waited "3d"
     And the review request "Pricing page copy" reads "acme/site #9 · ian" and has waited "2h"
 

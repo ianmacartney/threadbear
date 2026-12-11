@@ -291,7 +291,7 @@ test('listRepoPrs deduplicates folders, caches per repo/state, and clears on for
   assert.equal(calls.length, 2);
 });
 
-test('reviews lists the PRs waiting on gh\'s account and its own reviewed PRs, longest waiting first', async () => {
+test('reviews lists the PRs waiting on gh\'s account and its own reviewed PRs, requests newest first and reviewed longest waiting first', async () => {
   forgetReviews();
   const event = (createdAt: string, reviewer: object) => ({ createdAt, requestedReviewer: reviewer });
   const pr = (repo: string, number: number, more: object = {}) => ({ number, title: `PR ${number}`, url: `https://github.com/${repo}/pull/${number}`, isDraft: false, ...more });
@@ -324,9 +324,9 @@ test('reviews lists the PRs waiting on gh\'s account and its own reviewed PRs, l
   const gh = fakeGh(calls, { 'api graphql': { ok: true, stdout: JSON.stringify({ data: { viewer: { login: 'seth' }, requested: { nodes: requested }, mine: { nodes: mine } } }) } });
   const got = await reviews(gh, 1000);
   assert.deepEqual(got.requests, [
-    { url: 'https://github.com/acme/other/pull/3', owner: 'acme', repo: 'other', number: 3, title: 'PR 3', author: 'ghost', draft: true, requestedAt: '2026-10-04T00:00:00Z' },
-    { url: 'https://github.com/acme/app/pull/72', owner: 'acme', repo: 'app', number: 72, title: 'PR 72', author: 'ian', draft: false, requestedAt: '2026-11-05T00:00:00Z' },
     { url: 'https://github.com/acme/app/pull/80', owner: 'acme', repo: 'app', number: 80, title: 'PR 80', author: 'ian', draft: false, requestedAt: '2026-11-20T00:00:00Z' },
+    { url: 'https://github.com/acme/app/pull/72', owner: 'acme', repo: 'app', number: 72, title: 'PR 72', author: 'ian', draft: false, requestedAt: '2026-11-05T00:00:00Z' },
+    { url: 'https://github.com/acme/other/pull/3', owner: 'acme', repo: 'other', number: 3, title: 'PR 3', author: 'ghost', draft: true, requestedAt: '2026-10-04T00:00:00Z' },
   ]);
   assert.deepEqual(got.reviewed, [
     { url: 'https://github.com/acme/app/pull/94', owner: 'acme', repo: 'app', number: 94, title: 'PR 94', draft: true, verdict: 'commented', by: ['ann'], reviewedAt: '2026-11-02T00:00:00Z' },

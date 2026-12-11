@@ -858,7 +858,7 @@ impl ReviewedPr {
 pub const REVIEW_LATE_MS: i64 = 2 * 24 * 60 * 60 * 1000;
 
 impl ReviewRequest {
-    /// The runner's `requests`, longest waiting first as it sent them. One
+    /// The runner's `requests`, newest first as it sent them. One
     /// that doesn't decode (a field a newer runner changed) is left out
     /// rather than losing the whole list.
     pub fn decode_list(requests: &serde_json::Value) -> Vec<ReviewRequest> {

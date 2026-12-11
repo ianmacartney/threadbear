@@ -691,7 +691,8 @@ export function forgetReviews(): void {
   reviewsCache = undefined;
 }
 
-/** Both lists, each longest waiting first. Throws gh's own words when the
+/** Both lists: the requests newest first, the reviewed PRs longest waiting
+ *  first. Throws gh's own words when the
  *  call fails. */
 export function reviews(gh: Gh = realGh, now = Date.now()): Promise<Reviews> {
   if (reviewsCache && now - reviewsCache.at < REVIEWS_TTL_MS) return reviewsCache.reviews;
@@ -727,7 +728,7 @@ async function readReviews(gh: Gh): Promise<Reviews> {
     if (pr && at && said) reviewed.push({ ...at, draft: Boolean(pr.isDraft), ...said });
   }
   return {
-    requests: requests.sort((a, b) => a.requestedAt.localeCompare(b.requestedAt)),
+    requests: requests.sort((a, b) => b.requestedAt.localeCompare(a.requestedAt)),
     reviewed: reviewed.sort((a, b) => a.reviewedAt.localeCompare(b.reviewedAt)),
   };
 }

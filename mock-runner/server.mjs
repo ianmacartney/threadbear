@@ -2437,14 +2437,14 @@ async function dispatch(client, method, p) {
       if (!process.env.TB_MOCK_REVIEWS) return { requests: [], reviewed: [] };
       const ago = (hours) => new Date(Date.now() - hours * 3_600_000).toISOString();
       const requests = [
-        { url: MOCK_PR_URL, owner: 'acme', repo: 'app', number: 72, title: mockPr.title, author: mockPr.author, draft: false, requestedAt: ago(73) },
         { url: 'https://github.com/acme/site/pull/9', owner: 'acme', repo: 'site', number: 9, title: 'Pricing page copy', author: 'ian', draft: true, requestedAt: ago(2.5) },
+        { url: MOCK_PR_URL, owner: 'acme', repo: 'app', number: 72, title: mockPr.title, author: mockPr.author, draft: false, requestedAt: ago(73) },
       ];
       const reviewed = [
         { url: 'https://github.com/acme/app/pull/60', owner: 'acme', repo: 'app', number: 60, title: 'Resume uploads after a crash', draft: false, verdict: 'changes', by: ['ian'], reviewedAt: ago(26) },
         { url: 'https://github.com/acme/app/pull/66', owner: 'acme', repo: 'app', number: 66, title: 'Shorter retry backoff', draft: false, verdict: 'approved', by: ['ann', 'bob'], reviewedAt: ago(4.2) },
       ];
-      return { requests: mockPrReviewed ? requests.slice(1) : requests, reviewed };
+      return { requests: mockPrReviewed ? requests.slice(0, -1) : requests, reviewed };
     }
     case 'github.prAct': {
       await new Promise((resolve) => setTimeout(resolve, 400));

@@ -32,7 +32,7 @@ pub(crate) const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_
 
 #[derive(Default)]
 pub(crate) struct ReviewRequests {
-    /// PRs waiting on Mike's review, longest waiting first, as the runner
+    /// PRs waiting on Mike's review, newest request first, as the runner
     /// sends them.
     pub(crate) list: Vec<ReviewRequest>,
     /// Mike's own PRs with a review to act on, longest waiting first.

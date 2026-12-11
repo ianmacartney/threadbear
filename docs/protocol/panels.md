@@ -370,8 +370,8 @@ merge. Both come from one GraphQL call with two searches (`is:open is:pr
 review-requested:@me archived:false`, the first 50, and `is:open is:pr
 author:@me archived:false -review:none`, the 100 most recently updated). The
 runner keeps the answer a minute, and `github.prAct` clears it, since an
-approval or a merge takes a PR off a list. Each list is sorted longest
-waiting first.
+approval or a merge takes a PR off a list. `requests` are sorted newest
+first, `reviewed` longest waiting first.
 
 ```ts
 type ReviewRequest = {
